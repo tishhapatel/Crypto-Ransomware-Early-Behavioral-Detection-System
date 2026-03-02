@@ -1,0 +1,11 @@
+version: '3.9'
+services:
+  agent:
+    build: .
+    environment:
+      - API_BASE=http://backend:8001
+      - AGENT_USERNAME=admin
+      - AGENT_PASSWORD=admin123
+      - MONITOR_PATH=/tmp
+      - INTERVAL_SEC=5
+    network_mode: bridge

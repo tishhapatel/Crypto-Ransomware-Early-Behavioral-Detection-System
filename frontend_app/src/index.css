@@ -1,0 +1,539 @@
+@import "tailwindcss";
+
+@theme {
+  --color-cyber-dark: #0a0a0a;
+  --color-cyber-panel: #111111;
+  --color-cyber-border: #333333;
+  --color-cyber-primary: #00ff9d;
+  --color-cyber-secondary: #00b8ff;
+  --color-cyber-danger: #ff0055;
+  --color-cyber-warning: #ffbe0b;
+
+  --font-mono: "Fira Code", monospace;
+  --font-sans: "Inter", sans-serif;
+  
+  --animate-pulse-fast: pulse 1s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+body {
+  @apply bg-cyber-dark text-white font-sans;
+  background-image: url('/bg-logo.png'), radial-gradient(circle at center, #1a1a1a 0%, #000000 100%);
+  background-repeat: no-repeat, no-repeat;
+  background-position: center center, center center;
+  background-size: var(--logo-size), cover;
+  min-height: 100vh;
+}
+
+/* Watermark sizing */
+:root{
+  --logo-size: clamp(280px, 50vw, 640px);
+}
+
+.glass-panel {
+  @apply bg-cyber-panel/50 backdrop-blur-md border border-cyber-border rounded-xl shadow-lg;
+}
+.cyber-text-glow {
+  text-shadow: 0 0 10px rgba(0, 255, 157, 0.5);
+}
+
+.danger-text-glow {
+  text-shadow: 0 0 10px rgba(255, 0, 85, 0.5);
+}
+
+/* Scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+}
+::-webkit-scrollbar-track {
+  @apply bg-cyber-dark;
+}
+::-webkit-scrollbar-thumb {
+  @apply bg-cyber-border rounded-full;
+}
+
+/* ==============================================
+   ADVANCED HOLOGRAPHIC & 3D ANIMATION SYSTEM
+   ============================================== */
+
+/* ---- Holographic Card ---- */
+.holo-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(17,17,17,0.8) 0%, rgba(10,14,26,0.9) 100%);
+  border: 1px solid rgba(0,255,157,0.08);
+  backdrop-filter: blur(20px);
+  transition: all 0.4s cubic-bezier(0.23, 1, 0.32, 1);
+  transform-style: preserve-3d;
+  perspective: 1000px;
+}
+.holo-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    135deg,
+    rgba(0,255,157,0.03) 0%,
+    transparent 40%,
+    rgba(0,184,255,0.03) 60%,
+    transparent 100%
+  );
+  opacity: 0;
+  transition: opacity 0.4s;
+  z-index: 0;
+}
+.holo-card:hover::before {
+  opacity: 1;
+}
+.holo-card:hover {
+  border-color: rgba(0,255,157,0.2);
+  box-shadow: 
+    0 0 30px rgba(0,255,157,0.05),
+    0 20px 60px rgba(0,0,0,0.3),
+    inset 0 1px 0 rgba(255,255,255,0.05);
+  transform: translateY(-2px);
+}
+
+/* ---- Holographic Shimmer Effect ---- */
+.holo-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+.holo-shimmer::after {
+  content: '';
+  position: absolute;
+  top: -50%;
+  left: -50%;
+  width: 200%;
+  height: 200%;
+  background: linear-gradient(
+    45deg,
+    transparent 30%,
+    rgba(0,255,157,0.04) 45%,
+    rgba(0,184,255,0.04) 55%,
+    transparent 70%
+  );
+  animation: shimmerSweep 4s ease-in-out infinite;
+  pointer-events: none;
+  z-index: 1;
+}
+@keyframes shimmerSweep {
+  0%, 100% { transform: translateX(-30%) translateY(-30%) rotate(25deg); }
+  50% { transform: translateX(30%) translateY(30%) rotate(25deg); }
+}
+
+/* ---- Scanning Line Effect ---- */
+.scan-line {
+  position: relative;
+  overflow: hidden;
+}
+.scan-line::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, rgba(0,255,157,0.6), transparent);
+  animation: scanDown 3s linear infinite;
+  pointer-events: none;
+  z-index: 5;
+}
+@keyframes scanDown {
+  0% { top: -2px; opacity: 0; }
+  10% { opacity: 1; }
+  90% { opacity: 1; }
+  100% { top: 100%; opacity: 0; }
+}
+
+/* ---- Animated Glow Border ---- */
+.glow-border {
+  position: relative;
+  z-index: 1;
+}
+.glow-border::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  background: conic-gradient(
+    from var(--glow-angle, 0deg),
+    transparent 0%,
+    rgba(0,255,157,0.4) 10%,
+    transparent 20%,
+    transparent 80%,
+    rgba(0,184,255,0.4) 90%,
+    transparent 100%
+  );
+  animation: rotateBorder 4s linear infinite;
+  z-index: -1;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  padding: 1px;
+}
+@keyframes rotateBorder {
+  from { --glow-angle: 0deg; }
+  to { --glow-angle: 360deg; }
+}
+@property --glow-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+/* ---- Floating Animation ---- */
+.float-gentle {
+  animation: floatGentle 6s ease-in-out infinite;
+}
+@keyframes floatGentle {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-8px); }
+}
+
+/* ---- Holographic Text ---- */
+.holo-text {
+  background: linear-gradient(
+    90deg,
+    #00ff9d 0%,
+    #00b8ff 25%,
+    #ff0055 50%,
+    #00b8ff 75%,
+    #00ff9d 100%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+  animation: holoTextShift 3s linear infinite;
+}
+@keyframes holoTextShift {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+
+/* ---- Neon Glow Pulse ---- */
+.neon-glow-green {
+  box-shadow: 
+    0 0 5px rgba(0,255,157,0.2),
+    0 0 15px rgba(0,255,157,0.1),
+    0 0 40px rgba(0,255,157,0.05);
+  animation: neonPulse 2s ease-in-out infinite alternate;
+}
+@keyframes neonPulse {
+  0% { box-shadow: 0 0 5px rgba(0,255,157,0.2), 0 0 15px rgba(0,255,157,0.1); }
+  100% { box-shadow: 0 0 10px rgba(0,255,157,0.4), 0 0 30px rgba(0,255,157,0.2), 0 0 60px rgba(0,255,157,0.1); }
+}
+
+.neon-glow-blue {
+  box-shadow: 
+    0 0 5px rgba(0,184,255,0.2),
+    0 0 15px rgba(0,184,255,0.1);
+  animation: neonPulseBlue 2s ease-in-out infinite alternate;
+}
+@keyframes neonPulseBlue {
+  0% { box-shadow: 0 0 5px rgba(0,184,255,0.2), 0 0 15px rgba(0,184,255,0.1); }
+  100% { box-shadow: 0 0 10px rgba(0,184,255,0.4), 0 0 30px rgba(0,184,255,0.2), 0 0 60px rgba(0,184,255,0.1); }
+}
+
+.neon-glow-red {
+  animation: neonPulseRed 2s ease-in-out infinite alternate;
+}
+@keyframes neonPulseRed {
+  0% { box-shadow: 0 0 5px rgba(255,0,85,0.2), 0 0 15px rgba(255,0,85,0.1); }
+  100% { box-shadow: 0 0 10px rgba(255,0,85,0.4), 0 0 30px rgba(255,0,85,0.2); }
+}
+
+/* ---- 3D Perspective Tilt (mouse-tracked via JS) ---- */
+.tilt-3d {
+  transition: transform 0.15s ease-out;
+  transform-style: preserve-3d;
+}
+
+/* ---- Grid Background Pattern ---- */
+.grid-bg {
+  background-image: 
+    linear-gradient(rgba(0,255,157,0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0,255,157,0.03) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+/* ---- Data Stream Effect ---- */
+.data-stream {
+  position: relative;
+  overflow: hidden;
+}
+.data-stream::before {
+  content: '01001010 11001100 01110010 10101010 01001010 11001100';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  font-family: 'Fira Code', monospace;
+  font-size: 8px;
+  color: rgba(0,255,157,0.06);
+  letter-spacing: 2px;
+  word-spacing: 10px;
+  animation: streamScroll 15s linear infinite;
+  pointer-events: none;
+  z-index: 0;
+  white-space: nowrap;
+}
+@keyframes streamScroll {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+
+/* ---- Animated Corner Decorations ---- */
+.cyber-corners {
+  position: relative;
+}
+.cyber-corners::before,
+.cyber-corners::after {
+  content: '';
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-color: rgba(0,255,157,0.3);
+  pointer-events: none;
+  z-index: 5;
+}
+.cyber-corners::before {
+  top: -1px;
+  left: -1px;
+  border-top: 2px solid;
+  border-left: 2px solid;
+}
+.cyber-corners::after {
+  bottom: -1px;
+  right: -1px;
+  border-bottom: 2px solid;
+  border-right: 2px solid;
+}
+
+/* ---- Hexagon Pattern Background ---- */
+.hex-pattern {
+  background-image: url("data:image/svg+xml,%3Csvg width='30' height='34' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M15 0L30 8.66v17.32L15 34 0 25.98V8.66z' fill='none' stroke='%2300ff9d' stroke-opacity='0.03' stroke-width='0.5'/%3E%3C/svg%3E");
+  background-size: 30px 34px;
+}
+
+/* ---- Stat Value Counter Animation ---- */
+.stat-counter {
+  display: inline-block;
+  animation: countUp 0.6s ease-out;
+}
+@keyframes countUp {
+  from { opacity: 0; transform: translateY(10px) scale(0.9); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* ---- Orbital Ring ---- */
+.orbital-ring {
+  position: relative;
+}
+.orbital-ring::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1px dashed rgba(0,255,157,0.2);
+  animation: orbitalSpin 20s linear infinite;
+}
+@keyframes orbitalSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* ---- Radar Ping ---- */
+.radar-ping {
+  position: relative;
+}
+.radar-ping::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 20px;
+  height: 20px;
+  margin: -10px 0 0 -10px;
+  border-radius: 50%;
+  border: 1px solid rgba(0,255,157,0.4);
+  animation: radarExpand 2s ease-out infinite;
+}
+@keyframes radarExpand {
+  0% { width: 0; height: 0; margin: 0 0 0 0; opacity: 1; }
+  100% { width: 60px; height: 60px; margin: -30px 0 0 -30px; opacity: 0; }
+}
+
+/* ---- Glitch Text ---- */
+.glitch-text {
+  position: relative;
+}
+.glitch-text::before,
+.glitch-text::after {
+  content: attr(data-text);
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+}
+.glitch-text::before {
+  color: #00ff9d;
+  animation: glitch1 3s infinite;
+  clip-path: polygon(0 0, 100% 0, 100% 35%, 0 35%);
+}
+.glitch-text::after {
+  color: #ff0055;
+  animation: glitch2 3s infinite;
+  clip-path: polygon(0 65%, 100% 65%, 100% 100%, 0 100%);
+}
+@keyframes glitch1 {
+  0%, 95%, 100% { transform: translateX(0); }
+  96% { transform: translateX(-3px); }
+  97% { transform: translateX(3px); }
+}
+@keyframes glitch2 {
+  0%, 95%, 100% { transform: translateX(0); }
+  96% { transform: translateX(3px); }
+  97% { transform: translateX(-3px); }
+}
+
+/* ---- Cyber Button ---- */
+.cyber-btn {
+  position: relative;
+  overflow: hidden;
+  transition: all 0.3s;
+}
+.cyber-btn::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -100%;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.1), transparent);
+  transition: left 0.5s;
+}
+.cyber-btn:hover::before {
+  left: 100%;
+}
+
+/* ---- Holographic Badge ---- */
+.holo-badge {
+  background: linear-gradient(135deg, rgba(0,255,157,0.1), rgba(0,184,255,0.1));
+  border: 1px solid rgba(0,255,157,0.2);
+  backdrop-filter: blur(10px);
+  position: relative;
+  overflow: hidden;
+}
+.holo-badge::after {
+  content: '';
+  position: absolute;
+  top: -50%;
+  left: -50%;
+  width: 200%;
+  height: 200%;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0%,
+    rgba(0,255,157,0.05) 25%,
+    transparent 50%,
+    rgba(0,184,255,0.05) 75%,
+    transparent 100%
+  );
+  animation: badgeRotate 8s linear infinite;
+}
+@keyframes badgeRotate {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* ---- Progress Arc Animation ---- */
+.progress-arc {
+  position: relative;
+}
+.progress-arc svg {
+  transform: rotate(-90deg);
+}
+.progress-arc circle {
+  fill: none;
+  stroke-linecap: round;
+  transition: stroke-dasharray 1s ease-out;
+}
+
+/* ---- Particle Container ---- */
+.particle-field {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+.particle {
+  position: absolute;
+  width: 2px;
+  height: 2px;
+  background: rgba(0,255,157,0.4);
+  border-radius: 50%;
+  animation: particleFloat linear infinite;
+}
+@keyframes particleFloat {
+  0% { transform: translateY(100%) translateX(0); opacity: 0; }
+  10% { opacity: 1; }
+  90% { opacity: 1; }
+  100% { transform: translateY(-100%) translateX(var(--drift, 20px)); opacity: 0; }
+}
+
+/* ---- Typing Cursor ---- */
+.typing-cursor::after {
+  content: '▍';
+  animation: blink 1s step-end infinite;
+  color: #00ff9d;
+}
+@keyframes blink {
+  50% { opacity: 0; }
+}
+
+/* ---- Status Dot ---- */
+.status-dot-animated {
+  position: relative;
+}
+.status-dot-animated::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  opacity: 0.5;
+  animation: statusRipple 2s ease-out infinite;
+}
+@keyframes statusRipple {
+  0% { inset: -3px; opacity: 0.5; }
+  100% { inset: -12px; opacity: 0; }
+}
+
+/* ---- Holographic Slider ---- */
+input[type="range"].holo-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, rgba(0,255,157,0.1), rgba(0,184,255,0.1));
+  outline: none;
+}
+input[type="range"].holo-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #00ff9d 30%, rgba(0,255,157,0.3) 70%);
+  cursor: pointer;
+  box-shadow: 0 0 15px rgba(0,255,157,0.5), 0 0 30px rgba(0,255,157,0.2);
+  transition: box-shadow 0.3s;
+}
+input[type="range"].holo-slider::-webkit-slider-thumb:hover {
+  box-shadow: 0 0 20px rgba(0,255,157,0.8), 0 0 40px rgba(0,255,157,0.4);
+}

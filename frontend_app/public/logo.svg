@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Project Logo">
+  <defs>
+    <linearGradient id="g1" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0d3b52"/>
+      <stop offset="100%" stop-color="#0a2740"/>
+    </linearGradient>
+    <linearGradient id="g2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#00e6cf"/>
+      <stop offset="100%" stop-color="#00b8ff"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke="none">
+    <!-- Outer shield -->
+    <path d="M256 16l176 64v160c0 120-78 196-176 256C158 436 80 360 80 240V80z" fill="url(#g1)"/>
+    <!-- Inner shield -->
+    <path d="M256 64l128 48v128c0 89-58 146-128 192-70-46-128-103-128-192V112z" fill="#0e3c54"/>
+    <!-- Central triangular gem -->
+    <path d="M256 120l96 48-96 224-96-224z" fill="url(#g2)"/>
+    <!-- Outline -->
+    <path d="M256 16l176 64v160c0 120-78 196-176 256C158 436 80 360 80 240V80z" fill="none" stroke="#08344a" stroke-width="20"/>
+  </g>
+</svg>
