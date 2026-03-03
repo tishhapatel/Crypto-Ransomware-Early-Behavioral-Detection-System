@@ -180,48 +180,36 @@ const ParticleField = ({ count = 20, color = 'rgba(0,255,157,0.3)' }) => {
   );
 };
 
-// ── Holographic Page Header ──
-const HoloPageHeader = ({ icon: Icon, title, subtitle, color = '#00ff9d' }) => (
+// ── SOC Page Header ──
+const HoloPageHeader = ({ icon: Icon, title, subtitle, color = '#00e5ff' }) => (
   <motion.div
-    initial={{ opacity: 0, x: -20 }}
-    animate={{ opacity: 1, x: 0 }}
-    transition={{ duration: 0.5 }}
-    className="flex items-center gap-4 mb-2"
+    initial={{ opacity: 0, y: -8 }}
+    animate={{ opacity: 1, y: 0 }}
+    transition={{ duration: 0.4 }}
+    className="flex items-center gap-3 mb-3"
   >
-    <div className="relative">
-      <motion.div
-        className="w-12 h-12 rounded-xl flex items-center justify-center relative"
-        style={{
-          background: `linear-gradient(135deg, ${color}15, ${color}05)`,
-          border: `1px solid ${color}40`,
-          boxShadow: `0 0 20px ${color}15, inset 0 0 20px ${color}05`,
-        }}
-        animate={{ boxShadow: [`0 0 20px ${color}15`, `0 0 30px ${color}25`, `0 0 20px ${color}15`] }}
-        transition={{ duration: 2, repeat: Infinity }}
-      >
-        <Icon size={22} style={{ color }} />
-      </motion.div>
-      {/* Orbital ring */}
-      <div className="absolute inset-[-6px] rounded-full border border-dashed opacity-20 animate-spin" style={{ borderColor: color, animationDuration: '20s' }} />
+    <div className="w-10 h-10 rounded-xl flex items-center justify-center"
+      style={{ background: `${color}10`, border: `1px solid ${color}25` }}>
+      <Icon size={20} style={{ color }} />
     </div>
     <div>
-      <h2 className="text-xl font-black tracking-wider uppercase" style={{ textShadow: `0 0 30px ${color}30` }}>{title}</h2>
+      <h2 className="text-lg font-semibold tracking-wider uppercase text-white">{title}</h2>
       <div className="flex items-center gap-2">
-        <div className="w-8 h-[1px]" style={{ background: `linear-gradient(90deg, ${color}, transparent)` }} />
-        <p className="text-[10px] text-gray-500 font-mono uppercase tracking-widest">{subtitle}</p>
+        <div className="w-6 h-[1px]" style={{ background: `linear-gradient(90deg, ${color}60, transparent)` }} />
+        <p className="text-[10px] text-gray-500 font-mono uppercase tracking-wider">{subtitle}</p>
       </div>
     </div>
   </motion.div>
 );
 
-// ── 3D Holographic Stat Card ──
+// ── SOC Stat Card ──
 const StatCard = ({ title, value, icon: Icon, color, trend }) => {
   const cardRef = useRef(null);
   const colorMap = {
-    'cyber-primary': '#00ff9d', 'cyber-secondary': '#00b8ff',
-    'cyber-danger': '#ff0055', 'cyber-warning': '#ffbe0b',
+    'cyber-primary': '#00e5ff', 'cyber-secondary': '#00e5ff',
+    'cyber-danger': '#ff1744', 'cyber-warning': '#ffb300',
   };
-  const hex = colorMap[color] || '#00ff9d';
+  const hex = colorMap[color] || '#00e5ff';
 
   const handleMouseMove = (e) => {
     const card = cardRef.current;
@@ -306,6 +294,64 @@ const StatCard = ({ title, value, icon: Icon, color, trend }) => {
           animate={{ x: ['-100%', '100%'] }}
           transition={{ duration: 3, repeat: Infinity, ease: 'linear' }}
         />
+      </div>
+      {/* Neon color-coded accent bar */}
+      <div className="neon-accent-bar" style={{ background: hex, boxShadow: `0 0 8px ${hex}40` }} />
+    </motion.div>
+  );
+};
+
+// ── Threat Level Orb (Hero Section) ──
+const ThreatLevelOrb = ({ score = 0 }) => {
+  const threatLevel = score > 85 ? 'CRITICAL' : score > 50 ? 'WARNING' : 'SAFE';
+  const threatColor = score > 85 ? '#ff1744' : score > 50 ? '#ffb300' : '#00e5ff';
+  const threatClass = score > 85 ? 'threat-critical' : score > 50 ? 'threat-warning' : 'threat-safe';
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, scale: 0.8 }}
+      animate={{ opacity: 1, scale: 1 }}
+      transition={{ duration: 0.6, ease: 'easeOut' }}
+      className={`glass-panel ${threatClass} card-scan-line`}
+    >
+      <div className="threat-orb-container">
+        <p className="soc-section-title w-full text-center" style={{ borderBottom: 'none', marginBottom: 8, paddingBottom: 0 }}>
+          <span style={{ position: 'relative' }}>System Threat Level</span>
+        </p>
+        <div className="threat-orb" style={{ borderColor: `${threatColor}50`, background: `radial-gradient(circle, ${threatColor}08, transparent 70%)` }}>
+          {/* Rotating dashed ring */}
+          <div className="threat-orb-ring" style={{ borderColor: threatColor }} />
+          {/* Outer solid ring */}
+          <div className="threat-orb-ring-2" style={{ borderColor: threatColor }} />
+          {/* Pulsing ring */}
+          <div className="threat-orb-pulse" style={{ borderColor: `${threatColor}60` }} />
+          {/* Score */}
+          <motion.span
+            key={score}
+            initial={{ scale: 0.8, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            className="text-4xl font-black font-mono"
+            style={{ color: threatColor, textShadow: `0 0 30px ${threatColor}50` }}
+          >
+            {Math.round(score)}
+          </motion.span>
+          <span className="text-[10px] font-mono text-gray-500 mt-1">RISK %</span>
+        </div>
+        {/* Status label */}
+        <motion.div
+          key={threatLevel}
+          initial={{ opacity: 0, y: 5 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="mt-4 px-4 py-1.5 rounded-full text-[11px] font-bold tracking-wider font-mono"
+          style={{
+            color: threatColor,
+            background: `${threatColor}10`,
+            border: `1px solid ${threatColor}30`,
+            boxShadow: `0 0 12px ${threatColor}15`,
+          }}
+        >
+          ● {threatLevel}
+        </motion.div>
       </div>
     </motion.div>
   );
@@ -1701,8 +1747,8 @@ function ProcessTree3DPanel({ incident }) {
     return () => { cancelled = true; };
   }, [incident?.id]);
   return (
-    <div className="glass-panel p-4 h-[360px]">
-      <h3 className="text-gray-400 text-sm font-medium mb-2">Process Tree Visualization</h3>
+    <div className="glass-panel p-4 h-[360px] card-scan-line">
+      <p className="soc-section-title">Process Tree Visualization</p>
       {has3D && mod?.default ? (
         <div className="w-full h-[300px]">
           {React.createElement(mod.default, {
@@ -1773,17 +1819,18 @@ function MitrePanel({ incident }) {
   }, [incident?.id]);
   const color = (lvl) => lvl === 'confirmed' ? 'bg-cyber-danger' : lvl === 'suspected' ? 'bg-cyber-warning' : 'bg-cyber-border';
   return (
-    <div className="glass-panel p-4 h-full">
-      <h3 className="text-gray-400 text-sm font-medium mb-2">MITRE ATT&CK Mapping</h3>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+    <div className="glass-panel p-4 h-full card-scan-line">
+      <p className="soc-section-title">MITRE ATT&CK Mapping</p>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         {['T1486', 'T1070', 'T1490', 'T1059', 'T1047', 'T1106', 'T1560', 'T1112'].map(t => {
           const m = techs.find(x => x.id === t);
           const lvl = m?.level || 'none';
+          const isDetected = lvl === 'confirmed' || lvl === 'suspected';
           return (
-            <div key={t} className={clsx('p-3 rounded border text-xs', lvl === 'confirmed' ? 'border-cyber-danger' : lvl === 'suspected' ? 'border-cyber-warning' : 'border-cyber-border')}>
-              <div className="font-mono mb-1">{t}</div>
-              <div className="text-[10px] text-gray-400">{m?.name || 'Not detected'}</div>
-              <div className={clsx('mt-2 h-1.5 rounded', color(lvl))}></div>
+            <div key={t} className={clsx('p-3 rounded-xl border text-xs transition-all', isDetected ? 'mitre-detected' : 'mitre-undetected')}>
+              <div className="font-mono font-bold mb-1" style={{ color: isDetected ? '#ff1744' : '#64748b' }}>{t}</div>
+              <div className="text-[10px] text-gray-400 mb-2">{m?.name || 'Not detected'}</div>
+              <div className={clsx('h-1.5 rounded-full', color(lvl))} style={isDetected ? { boxShadow: '0 0 6px currentColor' } : {}}></div>
             </div>
           );
         })}
@@ -1822,9 +1869,9 @@ function AttackSimulation({ incident }) {
   }, [playing, speed, series.length]);
   const view = series.slice(0, i + 1);
   return (
-    <div className="glass-panel p-4 h-full">
-      <div className="flex items-center justify-between mb-2">
-        <h3 className="text-gray-400 text-sm font-medium">Attack Simulation</h3>
+    <div className="glass-panel p-4 h-full card-scan-line">
+      <div className="flex items-start justify-between">
+        <p className="soc-section-title flex-1">Attack Simulation</p>
         <div className="flex items-center gap-2">
           <button onClick={() => setPlaying(p => !p)} className="px-2 py-1 border border-cyber-border rounded text-xs hover:border-cyber-primary">{playing ? 'Pause' : 'Play'}</button>
           <button onClick={() => setI(v => Math.max(0, v - 5))} className="px-2 py-1 border border-cyber-border rounded text-xs">Rewind</button>
@@ -1909,8 +1956,8 @@ function ThreatRadar({ scores }) {
     { k: 'ShadowCopy', v: scores.shadow || 0 },
   ];
   return (
-    <div className="glass-panel p-4 h-full">
-      <h3 className="text-gray-400 text-sm font-medium mb-2">Threat Score Radar</h3>
+    <div className="glass-panel p-4 h-full card-scan-line">
+      <p className="soc-section-title">Threat Score Radar</p>
       <ResponsiveContainer width="100%" height={280}>
         <RadarChart data={data}>
           <PolarGrid stroke="#333" />
@@ -2086,92 +2133,99 @@ function App() {
 
   return (
     <div className="min-h-screen text-white p-6 font-sans">
-      {/* Header */}
-      <header className="flex justify-between items-center mb-8">
+      {/* Header — SOC Command Bar */}
+      <header className="flex justify-between items-center mb-6 px-5 py-3" style={{ background: '#111827', borderRadius: '16px', border: '1px solid #1e293b', boxShadow: '0 4px 24px rgba(0,0,0,0.6)' }}>
         <div className="flex items-center gap-3">
           <div>
-            <h1 className="text-xl font-bold tracking-wider">RANSOMWARE<span className="text-cyber-primary">GUARD</span> AI</h1>
-            <p className="text-xs text-gray-500 font-mono uppercase">System Status: {isConnected ? <span className="text-cyber-primary animate-pulse">Online</span> : <span className="text-cyber-danger">Offline</span>} | Build v1.0.4-Stable</p>
+            <h1 className="text-lg font-semibold tracking-wider">RANSOMWARE<span style={{ color: '#00e5ff' }}>GUARD</span> AI</h1>
+            <p className="text-[10px] text-gray-500 font-mono uppercase">System Status: {isConnected ? <span style={{ color: '#00e5ff' }} className="animate-pulse">Online</span> : <span style={{ color: '#ff1744' }}>Offline</span>} | Build v1.0.4-Stable</p>
           </div>
         </div>
-        <div className="flex gap-2 flex-wrap">
-          <button onClick={() => setView('dashboard')} className={clsx("px-3 py-2 bg-cyber-panel border border-cyber-border rounded-lg text-sm hover:border-cyber-primary transition-colors", view === 'dashboard' && 'border-cyber-primary')}>
-            Dashboard
-          </button>
-          <button onClick={() => setView('alerts')} className={clsx("px-3 py-2 bg-cyber-panel border border-cyber-border rounded-lg text-sm hover:border-cyber-danger transition-colors", view === 'alerts' && 'border-cyber-danger')}>
-            Alerts
-          </button>
-          <button onClick={() => setView('incidents')} className={clsx("px-3 py-2 bg-cyber-panel border border-cyber-border rounded-lg text-sm hover:border-cyber-secondary transition-colors", view === 'incidents' && 'border-cyber-secondary')}>
-            Incidents
-          </button>
-          <button onClick={() => setView('model')} className={clsx("px-3 py-2 bg-cyber-panel border border-cyber-border rounded-lg text-sm hover:border-cyber-primary transition-colors", view === 'model' && 'border-cyber-primary')}>
-            Model
-          </button>
-          <button onClick={() => setView('dataset')} className={clsx("px-3 py-2 bg-cyber-panel border border-cyber-border rounded-lg text-sm hover:border-cyber-primary transition-colors", view === 'dataset' && 'border-cyber-primary')}>
-            Dataset
-          </button>
-          <button onClick={() => setView('drift')} className={clsx("px-3 py-2 bg-cyber-panel border border-cyber-border rounded-lg text-sm hover:border-cyber-warning transition-colors", view === 'drift' && 'border-cyber-warning')}>
-            Drift
-          </button>
-          <button onClick={() => setView('analytics')} className={clsx("px-3 py-2 bg-cyber-panel border border-cyber-border rounded-lg text-sm hover:border-cyber-primary transition-colors", view === 'analytics' && 'border-cyber-primary')}>
-            Analytics
-          </button>
-          <button onClick={() => setView('settings')} className={clsx("px-3 py-2 bg-cyber-panel border border-cyber-border rounded-lg text-sm hover:border-cyber-primary transition-colors", view === 'settings' && 'border-cyber-primary')}>
-            Settings
-          </button>
-          <button onClick={handleLogout} className="px-3 py-2 bg-cyber-danger/10 border border-cyber-danger/50 text-cyber-danger rounded-lg text-sm hover:bg-cyber-danger/20 transition-colors">
+        <div className="flex gap-1 flex-wrap items-center">
+          {['dashboard', 'alerts', 'incidents', 'model', 'dataset', 'drift', 'analytics', 'settings'].map(v => (
+            <button key={v} onClick={() => setView(v)} className="px-3 py-1.5 text-sm font-medium transition-all duration-150 relative"
+              style={{
+                color: view === v ? '#00e5ff' : '#94a3b8',
+                background: view === v ? 'rgba(0, 229, 255, 0.06)' : 'transparent',
+                borderRadius: '8px',
+              }}>
+              {v.charAt(0).toUpperCase() + v.slice(1)}
+              {view === v && <span className="absolute bottom-0 left-2 right-2 h-[2px] rounded-full" style={{ background: '#00e5ff', boxShadow: '0 0 6px rgba(0, 229, 255, 0.4)' }} />}
+            </button>
+          ))}
+          <button onClick={handleLogout} className="px-3 py-1.5 text-sm font-medium rounded-lg transition-all" style={{ color: '#ff1744', background: 'rgba(255, 23, 68, 0.06)' }}>
             Logout
           </button>
-          <div className="hidden md:flex flex-col items-end justify-center mr-4">
+          <div className="hidden md:flex flex-col items-end justify-center ml-3">
             <span className="text-[10px] text-gray-500 font-mono">NEURAL ENGINE LOAD</span>
-            <div className="w-32 h-1 bg-cyber-border rounded-full mt-1 overflow-hidden">
+            <div className="w-28 h-1 rounded-full mt-1 overflow-hidden" style={{ background: '#1e293b' }}>
               <motion.div
-                className="h-full bg-cyber-primary"
+                className="h-full rounded-full"
+                style={{ background: 'linear-gradient(90deg, #00e5ff, #0088cc)' }}
                 animate={{ width: `${Math.random() * 40 + 20}%` }}
                 transition={{ duration: 2, repeat: Infinity, repeatType: 'reverse' }}
               />
             </div>
           </div>
-
         </div>
       </header>
 
       {view === 'dashboard' ? (
         <>
+          {/* ── THREAT LEVEL ORB — Hero Section ── */}
           <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-6">
-            <StatCard title="Total Files Scanned" value={totalScanned} icon={Shield} color="cyber-primary" />
-            <StatCard title="Malicious Blocks" value={maliciousBlocks} icon={AlertTriangle} color="cyber-danger" />
-            <StatCard title="Encryption Attempts" value={encryptionAttempts} icon={Lock} color="cyber-danger" />
-            <StatCard title="Anomaly Score" value={Math.round(riskScore)} icon={Zap} color="cyber-warning" />
+            <div className="md:col-span-1">
+              <ThreatLevelOrb score={riskScore} />
+            </div>
+            <div className="md:col-span-3 grid grid-cols-1 md:grid-cols-4 gap-6">
+              <StatCard title="Total Files Scanned" value={totalScanned} icon={Shield} color="cyber-primary" />
+              <StatCard title="Malicious Blocks" value={maliciousBlocks} icon={AlertTriangle} color="cyber-danger" />
+              <StatCard title="Encryption Attempts" value={encryptionAttempts} icon={Lock} color="cyber-danger" />
+              <StatCard title="Anomaly Score" value={Math.round(riskScore)} icon={Zap} color="cyber-warning" />
+            </div>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-6">
-            <StatCard title="Total Devices" value={deviceSummary.total || 0} icon={Server} color="cyber-secondary" />
-            <StatCard title="Devices At Risk" value={deviceSummary.at_risk || 0} icon={AlertTriangle} color="cyber-danger" />
-            <StatCard title="Isolated Devices" value={deviceSummary.isolated || 0} icon={Lock} color="cyber-warning" />
-            <StatCard title="Offline Devices" value={deviceSummary.offline || 0} icon={Database} color="cyber-primary" />
+
+          {/* ── COMMAND ROW — Equal Height Panels ── */}
+          <div className="mb-6">
+            <p className="soc-section-title">Command Overview</p>
+            <div className="command-row">
+              <div className="glass-panel card-scan-line">
+                <RiskGauge score={riskScore} />
+              </div>
+              <div className="glass-panel card-scan-line">
+                <EntropyGraph data={entropyData} />
+              </div>
+              <div className="glass-panel card-scan-line">
+                <AttackTimeline events={timelineEvents} />
+              </div>
+            </div>
           </div>
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className="lg:col-span-1">
-              <RiskGauge score={riskScore} />
+
+          {/* ── DEVICE STATUS — Stat Cards Row 2 ── */}
+          <div className="mb-6">
+            <p className="soc-section-title">Device Fleet Status</p>
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+              <StatCard title="Total Devices" value={deviceSummary.total || 0} icon={Server} color="cyber-primary" />
+              <StatCard title="Devices At Risk" value={deviceSummary.at_risk || 0} icon={AlertTriangle} color="cyber-danger" />
+              <StatCard title="Isolated Devices" value={deviceSummary.isolated || 0} icon={Lock} color="cyber-warning" />
+              <StatCard title="Offline Devices" value={deviceSummary.offline || 0} icon={Database} color="cyber-primary" />
             </div>
-            <div className="lg:col-span-1">
-              <EntropyGraph data={entropyData} />
-            </div>
-            <div className="lg:col-span-1">
-              <AttackTimeline events={timelineEvents} />
-            </div>
-            <div className="lg:col-span-3">
-              <MonitorControls />
-            </div>
-            <div className="lg:col-span-3">
-              <RealTimePanel
-                rows={liveRows}
-                onView={(r) => setDetailRow(r)}
-                onKill={killRow}
-                onSnapshot={snapshotRow}
-                onExport={exportRow}
-              />
-            </div>
+          </div>
+
+          {/* ── MONITOR + LIVE FEED ── */}
+          <div className="mb-6">
+            <p className="soc-section-title">Monitor Controls</p>
+            <MonitorControls />
+          </div>
+          <div>
+            <p className="soc-section-title">Real-Time Process Feed</p>
+            <RealTimePanel
+              rows={liveRows}
+              onView={(r) => setDetailRow(r)}
+              onKill={killRow}
+              onSnapshot={snapshotRow}
+              onExport={exportRow}
+            />
           </div>
           <AnimatePresence>
             {detailRow && (
