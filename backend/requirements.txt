@@ -21,3 +21,6 @@ watchdog
 psutil
 imbalanced-learn
 python-dotenv
+lightgbm
+pefile
+signify

@@ -6,3 +6,8 @@ venv/
 dist/
 .vite/
 *.egg-info/
+
+dataset/*.csv
+dataset/*.zip
+dataset/*/*.csv
+.env.*

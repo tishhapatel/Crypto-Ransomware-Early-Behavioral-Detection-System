@@ -1,6 +1,7 @@
 import re
 from pathlib import Path
 from typing import Dict, Any, List
+from app import ember_integration
 
 SUSPICIOUS_KEYWORDS = [
     "AES", "RSA", "ChaCha20", "Encrypt", "Decrypt", "CryptEncrypt", "CryptAcquireContext",
@@ -44,5 +45,12 @@ def analyze_file(path: str) -> Dict[str, Any]:
         return {"score": 0.0, "error": "file_not_found"}
     data = p.read_bytes()
     strings = extract_printable_strings(data)
-    return score_strings(strings)
-
+    base = score_strings(strings)
+    ember_ok, ember_prob, ember_meta = ember_integration.score_file(str(p))
+    if ember_ok and ember_prob is not None:
+        s = max(float(base.get("score", 0.0)), float(ember_prob))
+        base["score"] = s
+        base["ember_prob"] = float(ember_prob)
+    else:
+        base["ember_unavailable"] = True
+    return base

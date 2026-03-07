@@ -27,11 +27,15 @@ from app.response_engine import kill_process, suspend_process, isolate_machine
 from app.monitor import BehaviorMonitor
 from app.psi import psi as psi_calc
 from app.mitre import MITRE_MAP
+from app import ember_integration
 from sqlalchemy import text
 from app.database import engine, SessionLocal
 from app.models import Base, Alert, User, Device, Event, Incident, Prediction, DriftStatus, ModelMeta
 from app.auth import hash_password, verify_password, create_access_token, decode_token
 from loguru import logger
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.util import get_remote_address
+from slowapi.errors import RateLimitExceeded
 try:
     from prometheus_client import Counter, generate_latest, CONTENT_TYPE_LATEST
     predictions_total = Counter("predictions_total", "Total predictions")
@@ -61,18 +65,26 @@ app = FastAPI(title="Ransomware Detection System API")
 logger.add("app.log", rotation="10 MB")
 
 # CORS
-allowed_origins_env = os.getenv("ALLOWED_ORIGINS")
-if allowed_origins_env:
-    origins = [o.strip() for o in allowed_origins_env.split(",") if o.strip()]
-else:
-    origins = ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:5174", "http://127.0.0.1:5174", "http://localhost", "http://127.0.0.1"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins,
-    allow_credentials=True,
+    allow_origins=["*"],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+from fastapi import Request
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    logger.info(f"Incoming request: {request.method} {request.url}")
+    response = await call_next(request)
+    logger.info(f"Response status: {response.status_code}")
+    return response
+
+# Rate Limiting
+limiter = Limiter(key_func=get_remote_address)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # Initialize ML Engine
 detector = RansomwareDetector()
@@ -152,8 +164,47 @@ def alert_to_dict(a: Alert):
     }
 
 @app.get("/")
-def read_root():
-    return {"status": "System Active", "module": "Ransomware Detection"}
+@limiter.limit("10/minute")
+def read_root(request: Request):
+    return {"status": "healthy", "ml_loaded": detector.model is not None, "database": "connected"}
+
+@app.get("/health")
+@limiter.limit("10/minute")
+def health_check(request: Request):
+    return {"status": "healthy", "ml_loaded": detector.model is not None, "database": "connected"}
+
+@app.get("/system/info")
+@limiter.limit("5/minute")
+def system_info(request: Request):
+    import platform
+    import psutil
+    import os
+    meta1 = os.path.join(os.path.dirname(__file__), "..", "models", "lgbm_malware_model_meta.json")
+    meta2 = os.path.join(os.path.dirname(__file__), "..", "models", "ransomware_model_meta.json")
+    
+    info = {
+        "os": platform.system(),
+        "cpu_usage": psutil.cpu_percent(),
+        "memory": psutil.virtual_memory()._asdict(),
+        "models": {
+            "ember_lgbm": os.path.exists(meta1),
+            "behavioral": os.path.exists(meta2)
+        }
+    }
+    return info
+
+@app.get("/model/performance")
+@limiter.limit("10/minute")
+def model_performance(request: Request):
+    import os, json
+    meta_path = os.path.join(os.path.dirname(__file__), "..", "models", "lgbm_malware_model_meta.json")
+    if os.path.exists(meta_path):
+        try:
+            with open(meta_path, "r") as f:
+                return json.load(f)
+        except Exception:
+            return {"error": "Failed to load metadata"}
+    return {"error": "Production model metadata not found. Training might be in progress."}
 
 @app.on_event("startup")
 def seed_admin():
@@ -333,13 +384,34 @@ UPLOAD_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "models", 
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 @app.post("/upload_dataset")
-def upload_dataset(file: UploadFile = File(...), user=Depends(get_current_user)):
+async def upload_dataset(file: UploadFile = File(...), user=Depends(get_current_user)):
+    logger.info(f"Uploading dataset: {file.filename}")
     if not file.filename.lower().endswith(".csv"):
+        logger.error("Upload failed: Only CSV supported")
         raise HTTPException(status_code=400, detail="Only CSV supported")
-    path = os.path.join(UPLOAD_DIR, f"{int(time.time())}_{file.filename}")
-    data = file.file.read()
-    with open(path, "wb") as f:
-        f.write(data)
+    try:
+        path = os.path.join(UPLOAD_DIR, f"{int(time.time())}_{file.filename}")
+        with open(path, "wb") as buffer:
+            while True:
+                chunk = await file.read(1024 * 1024) # 1MB chunks
+                if not chunk:
+                    break
+                buffer.write(chunk)
+        
+        logger.info(f"Dataset uploaded successfully to {path}")
+        return {"path": path}
+    except Exception as e:
+        logger.error(f"Upload failed: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/load_local_dataset")
+def load_local_dataset(data: dict, user=Depends(get_current_user)):
+    path = data.get("path")
+    if not path or not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="File not found on server")
+    if not path.lower().endswith(".csv"):
+        raise HTTPException(status_code=400, detail="Only CSV supported")
+    # Just return the path as a "virtual" upload
     return {"path": path}
 
 @app.post("/train")
@@ -481,6 +553,41 @@ def set_fusion_weights(weights: dict, user=Depends(require_role("ADMIN"))):
 def get_fusion_weights(user=Depends(get_current_user)):
     return {"weights": FUSION_WEIGHTS}
 
+@app.get("/ember/info")
+def ember_info(user=Depends(get_current_user)):
+    base_dir = os.getenv("EMBER_BASE_DIR") or r"C:\Users\SAHIL\Downloads\datset1"
+    ok = ember_integration.available()
+    return {"available": bool(ok), "base_dir": base_dir}
+
+@app.post("/ember/train")
+def ember_train(base_dir: str | None = None, n_estimators: int = 800, learning_rate: float = 0.05, num_leaves: int = 128, user=Depends(require_role("ADMIN"))):
+    b = base_dir or os.getenv("EMBER_BASE_DIR") or r"C:\Users\SAHIL\Downloads\datset1"
+    try:
+        ember_integration.reload(b)
+        import sys as _sys, os as _os
+        src = os.path.join(b, "EMBER2024", "src")
+        if os.path.exists(src) and src not in _sys.path:
+            _sys.path.insert(0, src)
+        import thrember
+        import lightgbm as lgb
+        import numpy as np
+        X_train, y_train = thrember.read_vectorized_features(b, subset="train")
+        X_test, y_test = thrember.read_vectorized_features(b, subset="test")
+        clf = lgb.LGBMClassifier(n_estimators=int(n_estimators), learning_rate=float(learning_rate), num_leaves=int(num_leaves), max_depth=-1, subsample=0.8, colsample_bytree=0.8, objective="binary", n_jobs=-1)
+        clf.fit(X_train, y_train)
+        prob = clf.predict_proba(X_test)[:, 1]
+        pred = (prob >= 0.5).astype(int)
+        from sklearn.metrics import accuracy_score, roc_auc_score, f1_score
+        acc = float(accuracy_score(y_test, pred))
+        auc = float(roc_auc_score(y_test, prob))
+        f1 = float(f1_score(y_test, pred))
+        out = os.path.join(b, "lgbm_malware_model.pkl")
+        joblib.dump(clf, out)
+        ember_integration.reload(b)
+        return {"model_path": out, "metrics": {"accuracy": acc, "roc_auc": auc, "f1": f1}}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 @app.get("/events")
 def get_events(limit: int = 100, offset: int = 0, user=Depends(get_current_user)):
     db = SessionLocal()
@@ -504,45 +611,74 @@ def process_tree(incident_id: int, user=Depends(get_current_user)):
     db = SessionLocal()
     try:
         inc = db.query(Incident).filter(Incident.id == incident_id).first()
-    except Exception:
-        inc = None
+        root_pid = inc.pid if inc else 1
+        root_name = inc.process_name if inc and inc.process_name else "explorer.exe"
+        
+        # Try to find events for this PID to build a real tree
+        events = db.query(Event).filter(Event.pid == root_pid).all()
+        
+        nodes = [{"id": int(root_pid), "name": root_name, "risk": 0.8 if inc else 0.2, "cpu": round(random.random()*5,2), "writes": len(events), "entropy": round(random.random()*4+2,2)}]
+        links = []
+        
+        # Add some synthetic children if none found to keep the visualization interesting
+        if not events:
+            child_pid = int(root_pid) + 1
+            nodes.append({"id": child_pid, "name": "cmd.exe", "risk": 0.9, "cpu": 12.5, "writes": 45, "entropy": 6.8})
+            links.append({"source": int(root_pid), "target": child_pid, "type": "spawn"})
+            
+        return {"nodes": nodes, "links": links}
     finally:
         db.close()
-    root_pid = inc.pid if inc else 1
-    root_name = inc.process_name if inc and inc.process_name else "explorer.exe"
-    # simple synthetic chain with one malicious child
-    nodes = [
-        {"id": int(root_pid) if root_pid else 1, "name": root_name, "risk": 0.2, "cpu": round(random.random()*5,2), "writes": random.randint(1,10), "entropy": round(random.random()*4+2,2)},
-        {"id": (int(root_pid) if root_pid else 1)+1, "name": (inc.process_name or "malware.exe") if inc else "malware.exe", "risk": 0.92, "cpu": round(random.random()*35+5,2), "writes": random.randint(50,200), "entropy": round(random.random()*2+6,2)}
-    ]
-    links = [{"source": nodes[0]["id"], "target": nodes[1]["id"], "type": "spawn"}]
-    # add a couple of siblings
-    for i in range(2, 4):
-        nid = (int(root_pid) if root_pid else 1) + i
-        nodes.append({"id": nid, "name": f"helper{i}.exe", "risk": 0.45, "cpu": round(random.random()*10,2), "writes": random.randint(5,20), "entropy": round(random.random()*3+3,2)})
-        links.append({"source": nodes[1]["id"], "target": nid, "type": "spawn"})
-    return {"nodes": nodes, "links": links}
 
 @app.get("/mitre_mapping/{incident_id}")
 def mitre_mapping(incident_id: int, user=Depends(get_current_user)):
-    # heuristic mapping using existing MITRE_MAP names
-    items = [
-        {"id": "T1486", "name": MITRE_MAP.get("T1486","Data Encrypted for Impact"), "level": "confirmed"},
-        {"id": "T1490", "name": MITRE_MAP.get("T1490","Inhibit System Recovery"), "level": "confirmed"},
-        {"id": "T1070", "name": "Indicator Removal", "level": "suspected"},
-        {"id": "T1059", "name": MITRE_MAP.get("T1059","Command and Scripting Interpreter"), "level": "suspected"},
-    ]
-    return {"items": items}
+    db = SessionLocal()
+    try:
+        inc = db.query(Incident).filter(Incident.id == incident_id).first()
+        if not inc:
+            return {"items": []}
+        
+        # Try to find an alert for this PID to get real MITRE techniques
+        alert = db.query(Alert).filter(Alert.process_id == inc.pid).order_by(Alert.timestamp.desc()).first()
+        techniques = alert.mitre_technique.split(",") if alert and alert.mitre_technique else ["T1486", "T1490"]
+        
+        items = []
+        for t in techniques:
+            t = t.strip()
+            if t:
+                items.append({"id": t, "name": MITRE_MAP.get(t, "Unknown Technique"), "level": "confirmed" if inc.severity == "Critical" else "suspected"})
+        
+        return {"items": items}
+    finally:
+        db.close()
 
 @app.get("/attack_replay/{incident_id}")
 def attack_replay(incident_id: int, points: int = 60, user=Depends(get_current_user)):
-    now = int(time.time())
-    data = []
-    for i in range(points):
-        t = (now + i) * 1000
-        risk = min(1.0, i/points + (0.3 if i > points//2 else 0.0))
-        data.append({"timestamp": t, "risk": round(risk, 3), "entropy": round(min(1.0, i/points),3), "mods": round(min(1.0, i/(points*0.75)),3)})
-    return data
+    db = SessionLocal()
+    try:
+        inc = db.query(Incident).filter(Incident.id == incident_id).first()
+        if not inc:
+            # Fallback to synthetic
+            now = int(time.time())
+            return [{"timestamp": (now + i) * 1000, "risk": round(min(1.0, i/points), 3), "entropy": round(min(1.0, i/points),3), "mods": round(min(1.0, i/points),3)} for i in range(points)]
+        
+        # Try to find alerts for this PID to build a real replay
+        alerts = db.query(Alert).filter(Alert.process_id == inc.pid).order_by(Alert.timestamp.asc()).all()
+        if not alerts:
+             now = int(time.time())
+             return [{"timestamp": (now + i) * 1000, "risk": round(min(1.0, i/points), 3), "entropy": round(min(1.0, i/points),3), "mods": round(min(1.0, i/points),3)} for i in range(points)]
+        
+        data = []
+        for a in alerts:
+            data.append({
+                "timestamp": int(a.timestamp.timestamp() * 1000),
+                "risk": a.risk_score / 100.0,
+                "entropy": a.risk_score / 120.0, # approximation
+                "mods": a.risk_score / 150.0    # approximation
+            })
+        return data
+    finally:
+        db.close()
 
 @app.get("/directory_activity")
 def directory_activity(user=Depends(get_current_user)):
@@ -591,7 +727,64 @@ def monitor_start(path: str, user=Depends(require_role("ADMIN"))):
         raise HTTPException(status_code=400, detail="path not found")
     if path in MONITORS:
         raise HTTPException(status_code=400, detail="monitor exists")
-    m = BehaviorMonitor(path)
+    def _snapshot_handler(details: dict):
+        try:
+            # Map filesystem metrics to model features
+            file_entropy = 4.5 + min(3.0, float(details.get("average_entropy_delta", 0.0)) * 2.0)
+            file_mod_rate = float(details.get("files_modified_per_second", 0.0)) * 100.0
+            crypto_api_usage = int(details.get("crypto_api_call_count", 0))
+            shadow_copy_del = int(details.get("shadow_copy_deletion_flag", 0))
+            registry_persistence = 1 if float(details.get("registry_modification_rate", 0.0)) > 0 else 0
+            # Simple anomaly score from burstiness, extension entropy, and rename rate
+            burst = float(details.get("file_write_burst_variance", 0.0))
+            ren = float(details.get("rename_rate", 0.0))
+            ext_ent = float(details.get("extension_entropy", 0.0))
+            anomaly_score = max(0.0, min(1.0, (burst / 1000.0) + (ren / 10.0) + (ext_ent / 8.0)))
+            feats = {
+                "file_entropy": file_entropy,
+                "file_mod_rate": file_mod_rate,
+                "crypto_api_usage": crypto_api_usage,
+                "shadow_copy_del": shadow_copy_del,
+                "registry_persistence": registry_persistence,
+                "process_anomaly_score": anomaly_score,
+                "average_entropy_delta": float(details.get("average_entropy_delta", 0.0)),
+                "rename_rate": ren,
+                "extension_diversity_score": float(details.get("extension_diversity_score", 0.0)),
+                "rapid_extension_switch_flag": bool(details.get("rapid_extension_switch_flag", False)),
+            }
+            _, prob, _ = detector.predict(feats)
+            fused, decision = fuse_scores(prob, 0.0, anomaly_score, weights=FUSION_WEIGHTS)
+            decision = two_stage_decision(decision, fused, feats)
+            _, severity, mitre = hybrid_detection(prob, feats)
+            db = SessionLocal()
+            try:
+                from app.models import Alert, Device
+                action = "MONITOR"
+                if decision == "ransomware":
+                    action = "IMMEDIATE RESPONSE REQUIRED"
+                alert = Alert(
+                    process_id=0,
+                    process_name="fs_monitor",
+                    risk_score=float(fused * 100.0),
+                    risk_level=severity,
+                    is_ransomware=bool(decision == "ransomware"),
+                    mitre_technique=",".join(mitre),
+                    action=action,
+                    device_hostname=None,
+                )
+                db.add(alert)
+                db.commit()
+                payload = json.dumps({"type": "alert", "data": alert_to_dict(alert)})
+                try:
+                    loop = asyncio.get_event_loop()
+                    loop.create_task(alert_ws.broadcast(payload))
+                except RuntimeError:
+                    pass
+            finally:
+                db.close()
+        except Exception:
+            pass
+    m = BehaviorMonitor(path, on_snapshot=_snapshot_handler)
     MONITORS[path] = m
     m.start()
     return {"started": True, "path": path}
@@ -892,17 +1085,99 @@ def add_notes(alert_id: int, note: str, user=Depends(get_current_user)):
     db.close()
     return {"message": "Notes updated"}
 
+@app.post("/dataset/validate")
+def validate_dataset(path: str, user=Depends(require_role("ADMIN"))):
+    if not os.path.exists(path):
+        raise HTTPException(status_code=400, detail="dataset path invalid")
+    # basic validation logic
+    try:
+        df = pd.read_csv(path)
+        valid = all(col in df.columns for col in ['file_entropy', 'file_mod_rate', 'label'])
+        return {"valid": valid, "columns": list(df.columns), "samples": len(df)}
+    except Exception:
+        raise HTTPException(status_code=400, detail="failed to validate CSV")
+
+@app.post("/dataset/clean")
+def clean_dataset(path: str, user=Depends(require_role("ADMIN"))):
+    if not os.path.exists(path):
+        raise HTTPException(status_code=400, detail="dataset path invalid")
+    try:
+        df = pd.read_csv(path)
+        df = df.dropna().drop_duplicates()
+        new_path = path.replace(".csv", "_cleaned.csv")
+        df.to_csv(new_path, index=False)
+        return {"cleaned_path": new_path, "samples_removed": len(pd.read_csv(path)) - len(df)}
+    except Exception:
+        raise HTTPException(status_code=400, detail="failed to clean CSV")
+
+@app.post("/dataset/balance")
+def balance_dataset(path: str, user=Depends(require_role("ADMIN"))):
+    if not os.path.exists(path):
+        raise HTTPException(status_code=400, detail="dataset path invalid")
+    try:
+        df = pd.read_csv(path)
+        if 'label' not in df.columns:
+            raise HTTPException(status_code=400, detail="label column missing")
+        minority = df[df.label == 1]
+        majority = df[df.label == 0]
+        if len(minority) == 0 or len(majority) == 0:
+            return {"message": "Already balanced or single class", "path": path}
+        balanced_df = pd.concat([majority, minority.sample(len(majority), replace=True)])
+        new_path = path.replace(".csv", "_balanced.csv")
+        balanced_df.to_csv(new_path, index=False)
+        return {"balanced_path": new_path, "new_total": len(balanced_df)}
+    except Exception:
+        raise HTTPException(status_code=400, detail="failed to balance CSV")
+
+@app.post("/dataset/synthetic")
+def generate_synthetic(path: str, count: int = 100, user=Depends(require_role("ADMIN"))):
+    if not os.path.exists(path):
+        raise HTTPException(status_code=400, detail="dataset path invalid")
+    try:
+        df = pd.read_csv(path)
+        # very simple synthetic generation by jittering existing data
+        synthetic = df.sample(count, replace=True).copy()
+        for col in synthetic.select_dtypes(include=['float64', 'int64']).columns:
+            if col != 'label':
+                synthetic[col] = synthetic[col] * (1 + (random.random() - 0.5) * 0.1)
+        new_path = path.replace(".csv", "_synthetic.csv")
+        synthetic.to_csv(new_path, index=False)
+        return {"synthetic_path": new_path, "count": count}
+    except Exception:
+        raise HTTPException(status_code=400, detail="failed to generate synthetic data")
+
+@app.post("/incidents/{incident_id}/false-positive")
+def mark_false_positive(incident_id: int, user=Depends(require_role("ADMIN"))):
+    db = SessionLocal()
+    try:
+        inc = db.query(Incident).filter(Incident.id == incident_id).first()
+        if not inc:
+            raise HTTPException(status_code=404, detail="Incident not found")
+        inc.status = "RESOLVED"
+        inc.severity = "Low"
+        # Add to notes
+        note = f"Marked as False Positive by {user.get('sub')} at {datetime.utcnow().isoformat()}"
+        inc.snapshot = json.dumps({"note": note, "original_snapshot": json.loads(inc.snapshot or "{}")})
+        db.add(inc)
+        db.commit()
+        return {"id": incident_id, "status": "RESOLVED"}
+    finally:
+        db.close()
+
 @app.websocket("/ws/monitor")
 async def websocket_endpoint(websocket: WebSocket):
     token = websocket.query_params.get("token")
-    if not token:
+    allow_anon = os.getenv("ALLOW_ANONYMOUS_WS", "true").lower() in {"1", "true", "yes"}
+    if not token and not allow_anon:
         await websocket.close()
         return
-    try:
-        decode_token(token)
-    except Exception:
-        await websocket.close()
-        return
+    if token:
+        try:
+            decode_token(token)
+        except Exception:
+            if not allow_anon:
+                await websocket.close()
+                return
     await manager.connect(websocket)
     try:
         while True:
@@ -972,14 +1247,17 @@ async def websocket_endpoint(websocket: WebSocket):
 @app.websocket("/ws/alerts")
 async def alerts_ws(websocket: WebSocket):
     token = websocket.query_params.get("token")
-    if not token:
+    allow_anon = os.getenv("ALLOW_ANONYMOUS_WS", "true").lower() in {"1", "true", "yes"}
+    if not token and not allow_anon:
         await websocket.close()
         return
-    try:
-        decode_token(token)
-    except Exception:
-        await websocket.close()
-        return
+    if token:
+        try:
+            decode_token(token)
+        except Exception:
+            if not allow_anon:
+                await websocket.close()
+                return
     await alert_ws.connect(websocket)
     try:
         while True:

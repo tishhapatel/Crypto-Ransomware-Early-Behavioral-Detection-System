@@ -8,11 +8,9 @@ import clsx from 'clsx';
 const isDev = (typeof window !== 'undefined' && window.location && (
   window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
 ));
-const API_BASE = isDev ? '/api' : (import.meta.env.VITE_API_URL || 'http://localhost:8000');
-// For WebSockets, build a proper ws:// URL pointing back through the dev server (Vite proxies ws too)
-const WS_BASE = isDev
-  ? `ws://${window.location.host}/api`
-  : (import.meta.env.VITE_WS_URL || API_BASE.replace(/^http/, 'ws'));
+// Using 127.0.0.1 for maximum stability on Windows/Local
+const API_BASE = isDev ? 'http://127.0.0.1:8888' : (import.meta.env.VITE_API_URL || 'http://localhost:8000');
+const WS_BASE = isDev ? 'ws://127.0.0.1:8888' : (import.meta.env.VITE_WS_URL || API_BASE.replace(/^http/, 'ws'));
 
 function getToken() {
   try { return localStorage.getItem('token') || ''; } catch { return ''; }
@@ -46,24 +44,17 @@ function normalizeApiUrl(url) {
   return url.startsWith('http') ? url : url;
 }
 async function fetchWithFallback(url, options = {}) {
-  const u = normalizeApiUrl(url);
+  const u = url.startsWith('http') ? url : `${API_BASE}/${url.startsWith('/') ? url.slice(1) : url}`;
   try {
     const r = await fetch(u, options);
-    // Auto-logout on expired/invalid token
     if (r.status === 401 || r.status === 403) {
+      console.warn('Auth error:', r.status, u);
       clearToken();
-      window.location.reload();
       return r;
     }
     return r;
   } catch (e) {
-    try {
-      if (u.includes('localhost:8000')) {
-        const alt = u.replace('localhost:8000', '127.0.0.1:8000');
-        const r2 = await fetch(alt, options);
-        return r2;
-      }
-    } catch (e2) { }
+    console.error('Fetch error for:', u, e);
     throw e;
   }
 }
@@ -950,7 +941,20 @@ const Printable = {
   }
 };
 
-function IncidentsPage({ onKill, onQuarantine, onFalsePositive, onExport, onRetrain }) {
+function IncidentsPage({ onKill, onQuarantine, onExport, onRetrain }) {
+  const onFalsePositive = async (id) => {
+    if (!id) return;
+    try {
+      const r = await fetchWithFallback(`${API_BASE}/incidents/${id}/false-positive`, {
+        method: 'POST',
+        headers: authHeaders()
+      });
+      if (r.ok) {
+        setIncidents(prev => prev.map(it => it.id === id ? { ...it, status: 'RESOLVED', severity: 'Low' } : it));
+        if (selected?.id === id) setSelected({ ...selected, status: 'RESOLVED', severity: 'Low' });
+      }
+    } catch { }
+  };
   const [incidents, setIncidents] = useState([]);
   const [selected, setSelected] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -1041,14 +1045,33 @@ function ModelPage() {
   }, []);
 
   const upload = async (file) => {
+    if (!file) return;
     const fd = new FormData();
     fd.append('file', file);
-    const r = await fetchWithFallback(`${API_BASE}/upload_dataset`, { method: 'POST', headers: authHeaders(), body: fd });
-    const d = await r.json();
-    setUploadPath(d.path || '');
-    const list = JSON.parse(localStorage.getItem('datasets') || '[]');
-    list.unshift({ name: file.name, path: d.path, uploaded_at: Date.now() });
-    localStorage.setItem('datasets', JSON.stringify(list.slice(0, 50)));
+    setBusy(true);
+    try {
+      const url = `${API_BASE}/upload_dataset`;
+      const r = await fetch(url, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: fd
+      });
+
+      const d = await r.json();
+      if (!r.ok) {
+        alert(`Upload failed: ${d.detail || 'Server error'}`);
+        return;
+      }
+
+      setUploadPath(d.path || '');
+      const list = JSON.parse(localStorage.getItem('datasets') || '[]');
+      list.unshift({ name: file.name, path: d.path, uploaded_at: Date.now() });
+      localStorage.setItem('datasets', JSON.stringify(list.slice(0, 50)));
+      alert('Dataset uploaded successfully!');
+    } catch (e) {
+      console.error('Upload catch:', e);
+      alert(`Network error during upload: ${e.message}. Check console for details.`);
+    } finally { setBusy(false); }
   };
   const train = async (re = false) => {
     if (!uploadPath) return;
@@ -1211,50 +1234,141 @@ function DatasetPage() {
   const [rows, setRows] = useState(() => { try { return JSON.parse(localStorage.getItem('datasets') || '[]'); } catch { return []; } });
   const [toolMsg, setToolMsg] = useState('');
   const [dragOver, setDragOver] = useState(false);
+  const [localPath, setLocalPath] = useState('');
   const add = (rec) => { const n = [rec, ...rows].slice(0, 50); setRows(n); localStorage.setItem('datasets', JSON.stringify(n)); };
+
+  const loadLocal = async () => {
+    if (!localPath) return;
+    try {
+      const r = await fetch(`${API_BASE}/load_local_dataset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ path: localPath })
+      });
+      const d = await r.json();
+      if (!r.ok) { alert(d.detail || 'Failed to load local file'); return; }
+      add({ name: localPath.split(/[\\/]/).pop(), path: d.path, uploaded_at: Date.now() });
+      alert('Local dataset registered successfully!');
+      setLocalPath('');
+    } catch (e) { alert('Connection error'); }
+  };
+
   const onUpload = async (e) => {
     const f = e.target.files?.[0]; if (!f) return;
     const fd = new FormData(); fd.append('file', f);
-    const r = await fetchWithFallback(`${API_BASE}/upload_dataset`, { method: 'POST', headers: authHeaders(), body: fd });
-    const d = await r.json(); add({ name: f.name, path: d.path, uploaded_at: Date.now() });
+    try {
+      const url = `${API_BASE}/upload_dataset`;
+      const r = await fetch(url, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: fd
+      });
+      const d = await r.json();
+      if (!r.ok) {
+        alert(`Upload failed: ${d.detail || 'Server error'}`);
+        return;
+      }
+      add({ name: f.name, path: d.path, uploaded_at: Date.now() });
+      alert('Dataset uploaded successfully!');
+    } catch (err) {
+      console.error('onUpload err:', err);
+      alert(`Network error during upload: ${err.message}. If the file is very large, try the "Load from Local Path" option below.`);
+    }
   };
-  const handleDrop = (e) => {
+  const handleDrop = async (e) => {
     e.preventDefault(); setDragOver(false);
     const f = e.dataTransfer.files?.[0]; if (f) {
       const fd = new FormData(); fd.append('file', f);
-      fetchWithFallback(`${API_BASE}/upload_dataset`, { method: 'POST', headers: authHeaders(), body: fd })
-        .then(r => r.json()).then(d => add({ name: f.name, path: d.path, uploaded_at: Date.now() }));
+      try {
+        const url = `${API_BASE}/upload_dataset`;
+        const r = await fetch(url, {
+          method: 'POST',
+          headers: authHeaders(),
+          body: fd
+        });
+        const d = await r.json();
+        if (!r.ok) {
+          alert(`Upload failed: ${d.detail || 'Server error'}`);
+          return;
+        }
+        add({ name: f.name, path: d.path, uploaded_at: Date.now() });
+        alert('Dataset uploaded successfully!');
+      } catch (err) {
+        console.error('handleDrop err:', err);
+        alert(`Network error during upload: ${err.message}`);
+      }
     }
   };
   const exportProcessed = (row) => {
     const blob = new Blob([JSON.stringify(row, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'processed_dataset.json'; a.click(); URL.revokeObjectURL(url);
   };
-  const comingSoon = (name) => { setToolMsg(`"${name}" is coming soon.`); setTimeout(() => setToolMsg(''), 3000); };
+  const runTool = async (endpoint, label) => {
+    const last = rows[0];
+    if (!last || !last.path) { setToolMsg('Upload a dataset first'); return; }
+    setToolMsg(`Running ${label}...`);
+    try {
+      const qs = new URLSearchParams({ path: last.path });
+      const r = await fetchWithFallback(`${API_BASE}/dataset/${endpoint}?${qs.toString()}`, { method: 'POST', headers: authHeaders() });
+      if (r.ok) {
+        const d = await r.json();
+        setToolMsg(`${label} complete!`);
+        if (d.cleaned_path || d.balanced_path || d.synthetic_path) {
+          add({ name: `${last.name} (${label})`, path: d.cleaned_path || d.balanced_path || d.synthetic_path, uploaded_at: Date.now() });
+        }
+      } else {
+        setToolMsg(`${label} failed.`);
+      }
+    } catch { setToolMsg(`${label} failed.`); }
+    setTimeout(() => setToolMsg(''), 3000);
+  };
   const actions = [
-    { label: 'Validate', icon: Shield, color: '#00ff9d', fn: () => comingSoon('Validate Dataset') },
-    { label: 'Clean', icon: Zap, color: '#00b8ff', fn: () => comingSoon('Clean Dataset') },
-    { label: 'Balance', icon: Activity, color: '#ffbe0b', fn: () => comingSoon('Balance Dataset') },
-    { label: 'Synthetic', icon: Cpu, color: '#ff0055', fn: () => comingSoon('Generate Synthetic Data') },
+    { label: 'Validate', icon: Shield, color: '#00ff9d', fn: () => runTool('validate', 'Validation') },
+    { label: 'Clean', icon: Zap, color: '#00b8ff', fn: () => runTool('clean', 'Cleaning') },
+    { label: 'Balance', icon: Activity, color: '#ffbe0b', fn: () => runTool('balance', 'Balancing') },
+    { label: 'Synthetic', icon: Cpu, color: '#ff0055', fn: () => runTool('synthetic', 'Synthetic Gen') },
   ];
   return (
     <div className="space-y-6">
       <HoloPageHeader icon={Database} title="Dataset Manager" subtitle="Upload, Validate & Preprocess Training Data" color="#00ff9d" />
       {/* Upload Zone + Actions */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div
-          className={clsx('lg:col-span-1 glass-panel p-6 border-dashed transition-all cursor-pointer flex flex-col items-center justify-center gap-3', dragOver ? 'border-cyber-primary bg-cyber-primary/5' : 'border-cyber-border hover:border-cyber-primary/50')}
-          onDragOver={e => { e.preventDefault(); setDragOver(true); }}
-          onDragLeave={() => setDragOver(false)}
-          onDrop={handleDrop}
-          onClick={() => document.getElementById('ds-file-input').click()}
-        >
-          <div className="w-14 h-14 rounded-xl bg-cyber-primary/10 border border-cyber-primary/20 flex items-center justify-center">
-            <Upload size={24} className="text-cyber-primary" />
+        <div className="lg:col-span-1 space-y-4">
+          <div
+            className={clsx('glass-panel p-6 border-dashed transition-all cursor-pointer flex flex-col items-center justify-center gap-3', dragOver ? 'border-cyber-primary bg-cyber-primary/5' : 'border-cyber-border hover:border-cyber-primary/50')}
+            onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={handleDrop}
+            onClick={() => document.getElementById('ds-file-input').click()}
+          >
+            <div className="w-14 h-14 rounded-xl bg-cyber-primary/10 border border-cyber-primary/20 flex items-center justify-center">
+              <Upload size={24} className="text-cyber-primary" />
+            </div>
+            <div className="text-sm font-medium text-center">Drop CSV here or click to upload</div>
+            <div className="text-[10px] text-gray-500">Supports .csv files up to 100MB</div>
+            <input id="ds-file-input" type="file" accept=".csv" onChange={onUpload} className="hidden" />
           </div>
-          <div className="text-sm font-medium text-center">Drop CSV here or click to upload</div>
-          <div className="text-[10px] text-gray-500">Supports .csv files up to 100MB</div>
-          <input id="ds-file-input" type="file" accept=".csv" onChange={onUpload} className="hidden" />
+
+          <div className="glass-panel p-4 space-y-3">
+            <div className="text-[10px] text-gray-500 uppercase flex items-center gap-1 font-bold">
+              <Shield size={10} /> Load from Local Path (Fallback)
+            </div>
+            <div className="flex gap-2">
+              <input
+                value={localPath}
+                onChange={e => setLocalPath(e.target.value)}
+                placeholder="C:\Path\To\Dataset.csv"
+                className="flex-1 bg-cyber-dark border border-cyber-border rounded px-3 py-1.5 text-[11px] font-mono outline-none focus:border-cyber-primary"
+              />
+              <button
+                onClick={loadLocal}
+                className="px-3 py-1.5 bg-cyber-primary/10 border border-cyber-primary text-cyber-primary rounded text-[11px] hover:bg-cyber-primary/20 transition-all"
+              >
+                Load
+              </button>
+            </div>
+            <p className="text-[9px] text-gray-500 leading-tight">If network upload fails for large files, paste the full local path above to load it directly from the server's disk.</p>
+          </div>
         </div>
         <div className="lg:col-span-2 holo-card holo-shimmer p-6 relative">
           <div className="text-sm font-medium mb-4 flex items-center gap-2">
@@ -1341,6 +1455,18 @@ function DriftPage() {
     const sections = [`<div class="sec"><h2>Drift Items (${items.length})</h2><pre>${JSON.stringify(items, null, 2)}</pre></div>`];
     Printable.export('Drift Report', sections);
   };
+  const forceRetrain = async () => {
+    try {
+      const mi = await fetchWithFallback(`${API_BASE}/model_info`, { headers: authHeaders() }).then(r => r.json());
+      if (!mi?.path) return;
+      await fetchWithFallback(`${API_BASE}/retrain`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ path: mi.path, target: 'label' })
+      });
+      alert('Retrain triggered!');
+    } catch { }
+  };
   return (
     <div className="space-y-6">
       <HoloPageHeader icon={Activity} title="Model Drift" subtitle="Feature Distribution Monitoring & PSI/KS Analysis" color="#ffbe0b" />
@@ -1403,7 +1529,7 @@ function DriftPage() {
       </div>
       {/* Actions */}
       <div className="holo-card p-4 flex gap-3">
-        <button className="cyber-btn flex items-center gap-2 px-4 py-2 bg-cyber-secondary/10 border border-cyber-secondary text-cyber-secondary rounded-lg text-xs hover:bg-cyber-secondary/20 transition-all">
+        <button onClick={forceRetrain} className="cyber-btn flex items-center gap-2 px-4 py-2 bg-cyber-secondary/10 border border-cyber-secondary text-cyber-secondary rounded-lg text-xs hover:bg-cyber-secondary/20 transition-all">
           <Zap size={12} />Force Retrain
         </button>
         <button onClick={exportReport} className="cyber-btn flex items-center gap-2 px-4 py-2 bg-cyber-panel border border-cyber-border rounded-lg text-xs hover:border-cyber-primary transition-all">
@@ -1415,15 +1541,19 @@ function DriftPage() {
 }
 
 function SettingsPage() {
-  const [tab, setTab] = useState('engine');
+  const [tab, setTab] = useState('system');
   const [risk, setRisk] = useState(() => { try { return parseInt(localStorage.getItem('risk_threshold') || '70', 10); } catch { return 70; } });
   const [weights, setWeights] = useState({ ensemble: 0.6, static: 0.2, anomaly: 0.2 });
+  const [sysInfo, setSysInfo] = useState(null);
   const [saveMsg, setSaveMsg] = useState('');
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     ensureToken().then(() => {
       fetchWithFallback(`${API_BASE}/fusion/weights`, { headers: authHeaders() })
         .then(r => r.json()).then(d => { if (d.weights) setWeights(d.weights); }).catch(() => { });
+
+      fetchWithFallback(`${API_BASE}/system/info`)
+        .then(r => r.json()).then(d => setSysInfo(d)).catch(() => { });
     });
   }, []);
   const promoteAndSave = async () => {
@@ -1510,75 +1640,123 @@ function SettingsPage() {
           </div>
         </motion.div>
       )}
-      {/* Fusion Weights Tab */}
-      {tab === 'fusion' && (
-        <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
-          <div className="holo-card holo-shimmer p-6 relative">
-            <ParticleField count={5} color="rgba(0,184,255,0.15)" />
-            <div className="flex items-center gap-2 mb-6">
-              <Activity size={16} className="text-cyber-primary" />
-              <span className="text-sm font-medium">Fusion Weight Configuration</span>
-              <span className={`text-[10px] ml-auto font-mono ${Math.abs(parseFloat(weightTotal) - 1) < 0.01 ? 'text-cyber-primary' : 'text-cyber-danger'}`}>
-                Total: {weightTotal} {Math.abs(parseFloat(weightTotal) - 1) < 0.01 ? '✓' : '(should equal 1.0)'}
-              </span>
-            </div>
-            <div className="space-y-6">
-              {[
-                { key: 'ensemble', label: 'Ensemble ML', desc: 'Random Forest + XGBoost combined prediction', color: '#00ff9d', icon: Cpu },
-                { key: 'static', label: 'Static Analysis', desc: 'PE header and signature-based detection', color: '#00b8ff', icon: FileText },
-                { key: 'anomaly', label: 'Anomaly Detection', desc: 'Behavioral anomaly scoring engine', color: '#ff0055', icon: Activity },
-              ].map(w => (
-                <div key={w.key} className="bg-cyber-dark/40 rounded-lg border border-cyber-border p-4">
-                  <div className="flex items-center gap-3 mb-3">
-                    <div className="w-8 h-8 rounded-md flex items-center justify-center" style={{ background: `${w.color}15`, border: `1px solid ${w.color}40` }}>
-                      <w.icon size={14} style={{ color: w.color }} />
-                    </div>
-                    <div className="flex-1">
-                      <div className="text-xs font-medium">{w.label}</div>
-                      <div className="text-[10px] text-gray-500">{w.desc}</div>
-                    </div>
-                    <input
-                      type="number" step="0.05" min="0" max="1" value={weights[w.key]}
-                      onChange={e => setWeights(prev => ({ ...prev, [w.key]: parseFloat(e.target.value) || 0 }))}
-                      className="bg-cyber-dark border border-cyber-border rounded-md px-3 py-1.5 text-sm w-20 text-center font-mono outline-none focus:border-cyber-primary"
-                    />
-                  </div>
-                  <div className="h-1.5 bg-cyber-border rounded-full overflow-hidden">
-                    <motion.div className="h-full rounded-full" animate={{ width: `${(weights[w.key] || 0) * 100}%` }} transition={{ duration: 0.3 }} style={{ background: w.color, boxShadow: `0 0 8px ${w.color}40` }} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </motion.div>
-      )}
+
       {/* System Info Tab */}
       {tab === 'system' && (
         <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
-          <div className="holo-card data-stream p-6 relative">
-            <ParticleField count={4} color="rgba(0,255,157,0.1)" />
-            <div className="flex items-center gap-2 mb-4">
-              <Server size={16} className="text-cyber-primary" />
-              <span className="text-sm font-medium">System Information</span>
+          <div className="holo-card p-6 border-l-4 border-l-cyber-secondary relative">
+            <div className="flex items-center gap-3 mb-6">
+              <Server size={20} className="text-cyber-secondary" />
+              <div className="text-sm font-bold">Production System Health</div>
             </div>
-            <div className="grid grid-cols-2 gap-4">
-              {[
-                { label: 'Build Version', value: 'V1.0.4-STABLE' },
-                { label: 'ML Engine', value: 'Random Forest + XGBoost' },
-                { label: 'API Backend', value: 'FastAPI + Uvicorn' },
-                { label: 'Database', value: 'SQLite (dev) / PostgreSQL (prod)' },
-                { label: 'Browser Session', value: new Date().toLocaleString() },
-                { label: 'Token Expiry', value: '60 minutes' },
-              ].map((item, i) => (
-                <div key={i} className="flex justify-between items-center py-2 border-b border-cyber-border/40">
-                  <span className="text-xs text-gray-500">{item.label}</span>
-                  <span className="text-xs font-mono text-gray-300">{item.value}</span>
+            {!sysInfo ? (
+              <div className="text-gray-500 text-xs text-center py-4">Loading system data...</div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+                <div>
+                  <div className="text-[10px] text-gray-500 uppercase">OS Environment</div>
+                  <div className="text-lg font-mono text-white tracking-widest">{sysInfo.os || 'Unknown'}</div>
                 </div>
-              ))}
-            </div>
+                <div>
+                  <div className="text-[10px] text-gray-500 uppercase">CPU Usage</div>
+                  <div className="text-lg font-mono tracking-widest" style={{ color: sysInfo.cpu_usage > 80 ? '#ff0055' : '#00ff9d' }}>
+                    {sysInfo.cpu_usage}%
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-gray-500 uppercase">Memory Load</div>
+                  <div className="text-lg font-mono tracking-widest text-cyber-primary">
+                    {sysInfo.memory ? `${sysInfo.memory.percent}%` : '—'}
+                  </div>
+                  <div className="text-[10px] text-gray-500 font-mono mt-1">
+                    {sysInfo.memory ? `${(sysInfo.memory.used / 1024 ** 3).toFixed(1)} GB / ${(sysInfo.memory.total / 1024 ** 3).toFixed(1)} GB` : ''}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-gray-500 uppercase">Active Models</div>
+                  <div className="text-xs font-mono mt-1 flex flex-col gap-1">
+                    <span className={sysInfo.models?.ember_lgbm ? "text-cyber-primary" : "text-gray-600"}>[ {sysInfo.models?.ember_lgbm ? '✔' : ' '} ] EMBER LightGBM</span>
+                    <span className={sysInfo.models?.behavioral ? "text-cyber-primary" : "text-gray-600"}>[ {sysInfo.models?.behavioral ? '✔' : ' '} ] Behavioral VM</span>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </motion.div>
       )}
+      {/* Fusion Weights Tab */}
+      {
+        tab === 'fusion' && (
+          <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
+            <div className="holo-card holo-shimmer p-6 relative">
+              <ParticleField count={5} color="rgba(0,184,255,0.15)" />
+              <div className="flex items-center gap-2 mb-6">
+                <Activity size={16} className="text-cyber-primary" />
+                <span className="text-sm font-medium">Fusion Weight Configuration</span>
+                <span className={`text-[10px] ml-auto font-mono ${Math.abs(parseFloat(weightTotal) - 1) < 0.01 ? 'text-cyber-primary' : 'text-cyber-danger'}`}>
+                  Total: {weightTotal} {Math.abs(parseFloat(weightTotal) - 1) < 0.01 ? '✓' : '(should equal 1.0)'}
+                </span>
+              </div>
+              <div className="space-y-6">
+                {[
+                  { key: 'ensemble', label: 'Ensemble ML', desc: 'Random Forest + XGBoost combined prediction', color: '#00ff9d', icon: Cpu },
+                  { key: 'static', label: 'Static Analysis', desc: 'PE header and signature-based detection', color: '#00b8ff', icon: FileText },
+                  { key: 'anomaly', label: 'Anomaly Detection', desc: 'Behavioral anomaly scoring engine', color: '#ff0055', icon: Activity },
+                ].map(w => (
+                  <div key={w.key} className="bg-cyber-dark/40 rounded-lg border border-cyber-border p-4">
+                    <div className="flex items-center gap-3 mb-3">
+                      <div className="w-8 h-8 rounded-md flex items-center justify-center" style={{ background: `${w.color}15`, border: `1px solid ${w.color}40` }}>
+                        <w.icon size={14} style={{ color: w.color }} />
+                      </div>
+                      <div className="flex-1">
+                        <div className="text-xs font-medium">{w.label}</div>
+                        <div className="text-[10px] text-gray-500">{w.desc}</div>
+                      </div>
+                      <input
+                        type="number" step="0.05" min="0" max="1" value={weights[w.key]}
+                        onChange={e => setWeights(prev => ({ ...prev, [w.key]: parseFloat(e.target.value) || 0 }))}
+                        className="bg-cyber-dark border border-cyber-border rounded-md px-3 py-1.5 text-sm w-20 text-center font-mono outline-none focus:border-cyber-primary"
+                      />
+                    </div>
+                    <div className="h-1.5 bg-cyber-border rounded-full overflow-hidden">
+                      <motion.div className="h-full rounded-full" animate={{ width: `${(weights[w.key] || 0) * 100}%` }} transition={{ duration: 0.3 }} style={{ background: w.color, boxShadow: `0 0 8px ${w.color}40` }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </motion.div>
+        )
+      }
+      {/* System Info Tab */}
+      {
+        tab === 'system' && (
+          <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
+            <div className="holo-card data-stream p-6 relative">
+              <ParticleField count={4} color="rgba(0,255,157,0.1)" />
+              <div className="flex items-center gap-2 mb-4">
+                <Server size={16} className="text-cyber-primary" />
+                <span className="text-sm font-medium">System Information</span>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                {[
+                  { label: 'Build Version', value: 'V1.0.4-STABLE' },
+                  { label: 'ML Engine', value: 'Random Forest + XGBoost' },
+                  { label: 'API Backend', value: 'FastAPI + Uvicorn' },
+                  { label: 'Database', value: 'SQLite (dev) / PostgreSQL (prod)' },
+                  { label: 'Browser Session', value: new Date().toLocaleString() },
+                  { label: 'Token Expiry', value: '60 minutes' },
+                ].map((item, i) => (
+                  <div key={i} className="flex justify-between items-center py-2 border-b border-cyber-border/40">
+                    <span className="text-xs text-gray-500">{item.label}</span>
+                    <span className="text-xs font-mono text-gray-300">{item.value}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </motion.div>
+        )
+      }
       {/* Save Button */}
       <div className="flex items-center gap-4">
         <button onClick={promoteAndSave} disabled={saving} className={clsx('cyber-btn px-6 py-2.5 rounded-lg text-sm font-medium transition-all flex items-center gap-2', saving ? 'bg-cyber-primary/5 border border-cyber-primary/30 text-cyber-primary/50' : 'bg-cyber-primary/10 border border-cyber-primary text-cyber-primary hover:bg-cyber-primary/20 hover:shadow-[0_0_20px_rgba(0,255,157,0.15)]')}>
@@ -1590,7 +1768,7 @@ function SettingsPage() {
           </motion.span>
         )}
       </div>
-    </div>
+    </div >
   );
 }
 
@@ -1995,6 +2173,7 @@ function App() {
   const ws = useRef(null);
 
   useEffect(() => {
+    if (!isAuthenticated) return;
     const init = async () => {
       await ensureToken();
       fetchWithFallback(`${API_BASE}/feature-importance`, { headers: authHeaders() })
@@ -2032,68 +2211,62 @@ function App() {
         .catch(() => { });
     };
     init();
+  }, [isAuthenticated]);
 
+  useEffect(() => {
+    if (!isAuthenticated) return;
     const connect = () => {
+      if (ws.current && ws.current.readyState !== WebSocket.CLOSED) return;
       const t = getToken() || '';
-      ws.current = new WebSocket(`${WS_BASE}/ws/monitor?token=${t}`);
-
-      ws.current.onopen = () => {
-        setIsConnected(true);
-      };
-
-      ws.current.onclose = () => {
+      try {
+        ws.current = new WebSocket(`${WS_BASE}/ws/monitor?token=${t}`);
+        ws.current.onopen = () => { setIsConnected(true); };
+        ws.current.onclose = () => {
+          setIsConnected(false);
+          if (getToken()) setTimeout(connect, 5000);
+        };
+        ws.current.onerror = () => { setIsConnected(false); };
+        ws.current.onmessage = (event) => {
+          const data = JSON.parse(event.data);
+          const log = data.log;
+          const analysis = data.analysis;
+          setRiskScore(analysis.risk_score);
+          setCurrentProcess(log);
+          setLogs(prev => [log, ...prev].slice(0, 50));
+          setTotalScanned(prev => prev + 1);
+          if (analysis.is_ransomware) setMaliciousBlocks(prev => prev + 1);
+          if (log.shadow_copy_del || log.crypto_api_usage > 10) setEncryptionAttempts(prev => prev + 1);
+          setLiveRows(prev => {
+            const row = {
+              pid: log.process_id,
+              process: log.process_name,
+              filesMod: log.file_mod_rate ?? null,
+              entropySpike: (log.file_entropy ?? 0) > 7,
+              renameRate: log.rename_rate ?? null,
+              risk: analysis.risk_score,
+              decision: analysis.risk_level,
+              raw: { log, analysis }
+            };
+            return [row, ...prev].slice(0, 50);
+          });
+          setEntropyData(prev => [...prev, { time: log.timestamp, entropy: log.file_entropy }].slice(-20));
+          if (analysis.risk_score > 30) {
+            const newEvent = {
+              time: log.timestamp,
+              title: analysis.risk_score > 80 ? 'CRITICAL ANOMALY' : 'SUSPICIOUS BEHAVIOR',
+              desc: `PID ${log.process_id} (${log.process_name}) showed ${log.file_entropy > 7 ? 'high entropy spike' : 'abnormal API usage'}`,
+              type: analysis.risk_score > 80 ? 'danger' : 'info'
+            };
+            setTimelineEvents(prev => [newEvent, ...prev].slice(0, 10));
+          }
+        };
+      } catch (err) {
         setIsConnected(false);
-        setTimeout(connect, 3000);
-      };
-
-      ws.current.onmessage = (event) => {
-        const data = JSON.parse(event.data);
-        const log = data.log;
-        const analysis = data.analysis;
-
-        setRiskScore(analysis.risk_score);
-
-        setCurrentProcess(log);
-        setLogs(prev => [log, ...prev].slice(0, 50));
-        // Increment counters based on event type
-        setTotalScanned(prev => prev + 1);
-        if (analysis.is_ransomware) {
-          setMaliciousBlocks(prev => prev + 1);
-        }
-        if (log.shadow_copy_del || log.crypto_api_usage > 10) {
-          setEncryptionAttempts(prev => prev + 1);
-        }
-        setLiveRows(prev => {
-          const row = {
-            pid: log.process_id,
-            process: log.process_name,
-            filesMod: log.file_mod_rate ?? null,
-            entropySpike: (log.file_entropy ?? 0) > 7,
-            renameRate: log.rename_rate ?? null,
-            risk: analysis.risk_score,
-            decision: analysis.risk_level,
-            raw: { log, analysis }
-          };
-          return [row, ...prev].slice(0, 50);
-        });
-
-        setEntropyData(prev => [...prev, { time: log.timestamp, entropy: log.file_entropy }].slice(-20));
-
-        if (analysis.risk_score > 30) {
-          const newEvent = {
-            time: log.timestamp,
-            title: analysis.risk_score > 80 ? 'CRITICAL ANOMALY' : 'SUSPICIOUS BEHAVIOR',
-            desc: `PID ${log.process_id} (${log.process_name}) showed ${log.file_entropy > 7 ? 'high entropy spike' : 'abnormal API usage'}`,
-            type: analysis.risk_score > 80 ? 'danger' : 'info'
-          };
-          setTimelineEvents(prev => [newEvent, ...prev].slice(0, 10));
-        }
-      };
+      }
     };
-
     connect();
     return () => ws.current?.close();
-  }, []);
+  }, [isAuthenticated]);
 
   const promoteIfNeeded = async () => {
     try {
@@ -2138,7 +2311,11 @@ function App() {
         <div className="flex items-center gap-3">
           <div>
             <h1 className="text-lg font-semibold tracking-wider">RANSOMWARE<span style={{ color: '#00e5ff' }}>GUARD</span> AI</h1>
-            <p className="text-[10px] text-gray-500 font-mono uppercase">System Status: {isConnected ? <span style={{ color: '#00e5ff' }} className="animate-pulse">Online</span> : <span style={{ color: '#ff1744' }}>Offline</span>} | Build v1.0.4-Stable</p>
+            <p className="text-[10px] text-gray-500 font-mono uppercase flex items-center gap-2">
+              System Status: {isConnected ? <span style={{ color: '#00e5ff' }} className="animate-pulse">Online</span> : <span style={{ color: '#ff1744' }}>Offline</span>}
+              {!isConnected && <button onClick={() => window.location.reload()} className="px-1.5 py-0.5 bg-cyber-primary/10 border border-cyber-primary text-cyber-primary rounded hover:bg-cyber-primary/20 transition-all cursor-pointer">Reconnect</button>}
+              <span className="opacity-40">| Build v1.0.4-Stable</span>
+            </p>
           </div>
         </div>
         <div className="flex gap-1 flex-wrap items-center">
@@ -2250,7 +2427,6 @@ function App() {
         <IncidentsPage
           onKill={(pid) => { if (pid) { const qs = new URLSearchParams({ pid: String(pid) }); promoteIfNeeded().then(() => fetchWithFallback(`${API_BASE}/response/kill?${qs.toString()}`, { method: 'POST', headers: authHeaders() })); } }}
           onQuarantine={(pid) => { if (pid) { const qs = new URLSearchParams({ pid: String(pid) }); promoteIfNeeded().then(() => fetchWithFallback(`${API_BASE}/response/suspend?${qs.toString()}`, { method: 'POST', headers: authHeaders() })); } }}
-          onFalsePositive={(id) => { promoteIfNeeded().then(() => fetchWithFallback(`${API_BASE}/response/snapshot`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ pid: 0, process_name: 'false_positive', payload: { incident_id: id, tag: 'false_positive' } }) })); }}
           onExport={() => { }}
           onRetrain={(inc) => { promoteIfNeeded().then(() => fetchWithFallback(`${API_BASE}/response/snapshot`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ pid: inc?.pid || 0, process_name: inc?.process_name || '', payload: { type: 'retrain_request', incident_id: inc?.id } }) })); }}
         />

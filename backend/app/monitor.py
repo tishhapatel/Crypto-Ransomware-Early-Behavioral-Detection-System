@@ -44,7 +44,7 @@ class _Handler(FileSystemEventHandler):
             db.close()
 
 class BehaviorMonitor:
-    def __init__(self, root_path: str):
+    def __init__(self, root_path: str, on_snapshot=None):
         self.root_path = root_path
         self.observer = Observer()
         self.counters = defaultdict(int)
@@ -62,6 +62,7 @@ class BehaviorMonitor:
         self.total_writes = 0
         self.proc_spawn_rate = 0.0
         self.child_process_count = 0
+        self.on_snapshot = on_snapshot
     def start(self):
         handler = _Handler(self.counters, self.path_history, self.rename_pairs)
         self.observer.schedule(handler, self.root_path, recursive=True)
@@ -231,6 +232,11 @@ class BehaviorMonitor:
                 "suspicious_extension_ratio": float(suspicious_extension_ratio),
                 "ransom_note_pattern_flag": bool(ransom_note_flag),
             }
+            if callable(self.on_snapshot):
+                try:
+                    self.on_snapshot(details)
+                except Exception:
+                    pass
             db = SessionLocal()
             try:
                 db.add(Event(pid=0, process_name="fs_monitor", event_type="snapshot", details=json.dumps(details), timestamp=datetime.utcnow()))

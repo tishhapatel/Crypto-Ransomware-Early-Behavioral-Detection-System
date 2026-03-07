@@ -70,12 +70,16 @@ def train_from_dataframe(df: pd.DataFrame, target_col: str = "label") -> Tuple[s
         ("scaler", StandardScaler(with_mean=False)),
         ("clf", rf),
     ])
-    param_grid = {
-        "clf": [rf, xgb],
-        "clf__n_estimators": [200, 400] if isinstance(rf, RandomForestClassifier) else [300],
-    }
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-    grid = GridSearchCV(base_pipeline, param_grid={"clf": [rf, xgb]}, scoring="f1", cv=cv, n_jobs=-1, refit=True, verbose=0)
+    grid = GridSearchCV(
+        base_pipeline,
+        param_grid={"clf": [rf, xgb]},
+        scoring="f1",
+        cv=cv,
+        n_jobs=-1,
+        refit=True,
+        verbose=0,
+    )
     grid.fit(X_train, y_train)
     best = grid.best_estimator_
     calibrated = CalibratedClassifierCV(best, cv=5, method="sigmoid")
