@@ -24,3 +24,5 @@ python-dotenv
 lightgbm
 pefile
 signify
+slowapi
+thrember

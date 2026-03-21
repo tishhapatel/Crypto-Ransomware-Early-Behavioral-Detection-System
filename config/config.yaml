@@ -1,0 +1,23 @@
+# Main Application Configuration
+app:
+  name: "AI Ransomware Platform"
+  version: "1.0.0"
+  env: "development"
+
+telemetry:
+  ingestion_port: 8001
+  message_broker: "redis" # Options: redis, kafka, rabbitmq
+
+ml_engine:
+  model_dir: "models/"
+  ensemble_weights:
+    random_forest: 0.4
+    xgboost: 0.4
+    isolation_forest: 0.2
+
+detection_engine:
+  behavioral_rules_enabled: true
+  entropy_threshold: 7.5
+
+database:
+  db_type: "postgres"

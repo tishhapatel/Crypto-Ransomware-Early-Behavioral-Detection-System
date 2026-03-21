@@ -17,7 +17,7 @@ try:
 except ImportError:
     pass  # python-dotenv not installed — rely on system env vars
 
-from app.ml_engine import RansomwareDetector
+from app.ml_engine import RansomwareDetector, ProductionModelManager
 from app.detection_engine import hybrid_detection, escalation_policy, two_stage_decision
 from app.static_analysis import analyze_file as static_analyze
 from app.fusion import fuse_scores
@@ -28,6 +28,9 @@ from app.monitor import BehaviorMonitor
 from app.psi import psi as psi_calc
 from app.mitre import MITRE_MAP
 from app import ember_integration
+import sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__)))))
+from simulation_lab.orchestrator import SimulationOrchestrator
 from sqlalchemy import text
 from app.database import engine, SessionLocal
 from app.models import Base, Alert, User, Device, Event, Incident, Prediction, DriftStatus, ModelMeta
@@ -88,8 +91,104 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # Initialize ML Engine
 detector = RansomwareDetector()
+prod_manager = ProductionModelManager()
 MONITORS: dict[str, BehaviorMonitor] = {}
 FUSION_WEIGHTS = {"ensemble": 0.6, "static": 0.25, "anomaly": 0.15}
+
+MAIN_LOOP = None
+BROADCAST_QUEUE = asyncio.Queue()
+
+async def broadcast_worker():
+    """Background worker to consume alerts from the queue and broadcast them."""
+    logger.info("Broadcast worker started")
+    while True:
+        try:
+            target, payload = await BROADCAST_QUEUE.get()
+            if target == "alert":
+                await alert_ws.broadcast(payload)
+            elif target == "monitor":
+                await manager.broadcast(payload)
+            BROADCAST_QUEUE.task_done()
+        except Exception as e:
+            logger.error(f"Error in broadcast worker: {e}")
+            await asyncio.sleep(1)
+
+@app.on_event("startup")
+async def startup_event():
+    global MAIN_LOOP
+    MAIN_LOOP = asyncio.get_running_loop()
+    logger.info("Main event loop captured for background tasks")
+    # Start the broadcast worker
+    asyncio.create_task(broadcast_worker())
+
+# ── Simulation Lab ──
+def _sim_telemetry_handler(payload: dict):
+    """Called by the simulation orchestrator for each telemetry event.
+       Feeds it through the real detection pipeline."""
+    logger.info(f"Sim telemetry received: {payload.get('process_name')} - {payload.get('process_anomaly_score')}")
+    try:
+        features = {
+            'file_entropy': float(payload.get('file_entropy', 0)),
+            'file_mod_rate': float(payload.get('file_mod_rate', 0)),
+            'crypto_api_usage': int(payload.get('crypto_api_usage', 0)),
+            'shadow_copy_del': int(payload.get('shadow_copy_del', 0)),
+            'registry_persistence': int(payload.get('registry_persistence', 0)),
+            'process_anomaly_score': float(payload.get('process_anomaly_score', 0)),
+        }
+        is_rw, prob, _ = detector.predict(features)
+        final_score, severity, mitre = hybrid_detection(prob, features)
+
+        db = SessionLocal()
+        try:
+            previous_count = db.query(Alert).filter(
+                Alert.process_id == int(payload.get('process_id', 0))
+            ).count()
+            action = escalation_policy(severity, previous_count)
+            alert = Alert(
+                process_id=int(payload.get('process_id', 0)),
+                process_name=payload.get('process_name', 'simulator'),
+                risk_score=float(final_score),
+                risk_level=severity,
+                is_ransomware=bool(is_rw),
+                mitre_technique=",".join(mitre),
+                action=action,
+                device_hostname=payload.get('hostname'),
+            )
+            db.add(alert)
+            db.commit()
+            db.refresh(alert)
+
+            # Important: Update the alert count in the orchestrator
+            if hasattr(sim_orchestrator, 'increment_alerts'):
+                sim_orchestrator.increment_alerts()
+
+            # Broadcast via WebSocket (using thread-safe call to put in queue)
+            ws_payload = json.dumps({"type": "alert", "data": alert_to_dict(alert), "source": "simulation"})
+            if MAIN_LOOP:
+                MAIN_LOOP.call_soon_threadsafe(BROADCAST_QUEUE.put_nowait, ("alert", ws_payload))
+
+            # Also broadcast to monitor WS for live feed
+            mitre_details = [{"id": t, "description": MITRE_MAP.get(t, "")} for t in mitre]
+            monitor_payload = json.dumps({
+                "log": payload,
+                "analysis": {
+                    "is_ransomware": bool(is_rw),
+                    "risk_score": float(final_score),
+                    "risk_level": severity,
+                    "mitre": mitre_details,
+                },
+                "source": "simulation",
+            })
+            if MAIN_LOOP:
+                MAIN_LOOP.call_soon_threadsafe(BROADCAST_QUEUE.put_nowait, ("monitor", monitor_payload))
+        finally:
+            db.close()
+    except Exception as e:
+        import traceback
+        logger.error(f"Simulation telemetry handler error: {str(e)}")
+        logger.error(traceback.format_exc())
+
+sim_orchestrator = SimulationOrchestrator(telemetry_callback=_sim_telemetry_handler)
 
 class LogData(BaseModel):
     timestamp: str
@@ -107,6 +206,9 @@ class AlertUpdate(BaseModel):
 class BulkUpdate(BaseModel):
     ids: List[int]
     status: str
+
+class SimulationRequest(BaseModel):
+    attack_type: str
 
 class AuthRequest(BaseModel):
     username: str
@@ -130,11 +232,20 @@ class ConnectionManager:
         await websocket.accept()
         self.active_connections.append(websocket)
     def disconnect(self, websocket: WebSocket):
-        self.active_connections.remove(websocket)
+        if websocket in self.active_connections:
+            self.active_connections.remove(websocket)
     async def broadcast(self, message: str):
+        dead_connections = []
         for connection in self.active_connections:
-            await connection.send_text(message)
+            try:
+                await connection.send_text(message)
+            except Exception:
+                dead_connections.append(connection)
+        for dead in dead_connections:
+            self.disconnect(dead)
+
 manager = ConnectionManager()
+
 class AlertWSManager:
     def __init__(self):
         self.active_connections: list[WebSocket] = []
@@ -142,10 +253,17 @@ class AlertWSManager:
         await websocket.accept()
         self.active_connections.append(websocket)
     def disconnect(self, websocket: WebSocket):
-        self.active_connections.remove(websocket)
+        if websocket in self.active_connections:
+            self.active_connections.remove(websocket)
     async def broadcast(self, message: str):
+        dead_connections = []
         for connection in self.active_connections:
-            await connection.send_text(message)
+            try:
+                await connection.send_text(message)
+            except Exception:
+                dead_connections.append(connection)
+        for dead in dead_connections:
+            self.disconnect(dead)
 alert_ws = AlertWSManager()
 def alert_to_dict(a: Alert):
     return {
@@ -179,32 +297,250 @@ def system_info(request: Request):
     import platform
     import psutil
     import os
-    meta1 = os.path.join(os.path.dirname(__file__), "..", "models", "lgbm_malware_model_meta.json")
-    meta2 = os.path.join(os.path.dirname(__file__), "..", "models", "ransomware_model_meta.json")
-    
+    model_status = prod_manager.get_model_status()
     info = {
         "os": platform.system(),
         "cpu_usage": psutil.cpu_percent(),
         "memory": psutil.virtual_memory()._asdict(),
         "models": {
-            "ember_lgbm": os.path.exists(meta1),
-            "behavioral": os.path.exists(meta2)
-        }
+            "behavioral": model_status["behavioral"]["loaded"],
+            "bodmas": model_status["bodmas"]["loaded"],
+            "ember_lgbm": bool(model_status["ember"].get("metrics", {}).get("status") == "pre-trained"),
+        },
+        "production_models_loaded": sum([
+            model_status["behavioral"]["loaded"],
+            model_status["bodmas"]["loaded"],
+            bool(model_status["ember"].get("metrics", {}).get("status") == "pre-trained"),
+        ]),
     }
     return info
 
 @app.get("/model/performance")
 @limiter.limit("10/minute")
 def model_performance(request: Request):
-    import os, json
-    meta_path = os.path.join(os.path.dirname(__file__), "..", "models", "lgbm_malware_model_meta.json")
-    if os.path.exists(meta_path):
-        try:
-            with open(meta_path, "r") as f:
-                return json.load(f)
-        except Exception:
-            return {"error": "Failed to load metadata"}
-    return {"error": "Production model metadata not found. Training might be in progress."}
+    metrics = prod_manager.get_all_metrics()
+    if metrics:
+        return metrics
+    return {"error": "Production model metrics not found. Run train_production_models.py first."}
+
+@app.get("/model/status")
+@limiter.limit("10/minute")
+def model_status(request: Request):
+    return prod_manager.get_model_status()
+
+# ── Model Info (needed by frontend Model/Drift/Settings tabs) ────────
+@app.get("/model_info")
+@limiter.limit("10/minute")
+def model_info(request: Request):
+    models_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "models")
+    model_files = []
+    if os.path.isdir(models_dir):
+        model_files = [f for f in os.listdir(models_dir) if f.endswith(('.pkl', '.joblib', '.h5', '.onnx'))]
+    status = prod_manager.get_model_status()
+    perf = prod_manager.get_all_metrics() or {}
+    return {
+        "name": "RansomwareGuard Ensemble",
+        "version": "1.0.4-STABLE",
+        "engine": "Random Forest + XGBoost + LightGBM",
+        "features": ["file_entropy", "file_mod_rate", "crypto_api_usage", "shadow_copy_del",
+                      "registry_persistence", "process_anomaly_score"],
+        "models_loaded": model_files,
+        "path": models_dir,
+        "behavioral": status.get("behavioral", {}),
+        "bodmas": status.get("bodmas", {}),
+        "ember": status.get("ember", {}),
+        "performance": perf,
+    }
+
+# ── Drift Status (needed by frontend Drift tab) ─────────────────────
+@app.get("/drift_status")
+@limiter.limit("10/minute")
+def drift_status(request: Request):
+    features = ["file_entropy", "file_mod_rate", "crypto_api_usage",
+                 "shadow_copy_del", "registry_persistence", "process_anomaly_score"]
+    db = SessionLocal()
+    try:
+        alerts = db.query(Alert).order_by(Alert.timestamp.desc()).limit(200).all()
+        items = []
+        for feat in features:
+            # Use risk_score as proxy for different features' drift detection
+            recent = [a.risk_score for a in alerts[:50] if a.risk_score is not None]
+            baseline = [a.risk_score for a in alerts[50:] if a.risk_score is not None]
+            if len(recent) >= 5 and len(baseline) >= 5:
+                try:
+                    result = ks_drift_test(recent, baseline)
+                    items.append({
+                        "feature": feat,
+                        "drifted": result.get("drifted", False),
+                        "p_value": result.get("p_value", 1.0),
+                        "statistic": result.get("statistic", 0.0),
+                    })
+                except Exception:
+                    items.append({"feature": feat, "drifted": False, "p_value": 1.0, "statistic": 0.0})
+            else:
+                items.append({"feature": feat, "drifted": False, "p_value": 1.0, "statistic": 0.0})
+        return {"items": items}
+    finally:
+        db.close()
+
+# ── Incidents (needed by frontend Incidents tab) ─────────────────────
+@app.get("/incidents")
+@limiter.limit("10/minute")
+def list_incidents(request: Request, limit: int = 50):
+    db = SessionLocal()
+    try:
+        rows = db.query(Incident).order_by(Incident.created_at.desc()).limit(limit).all()
+        return [{
+            "id": inc.id,
+            "pid": inc.pid,
+            "process_name": inc.process_name,
+            "severity": inc.severity,
+            "status": inc.status,
+            "created_at": inc.created_at.isoformat() if inc.created_at else None,
+            "snapshot": inc.snapshot,
+        } for inc in rows]
+    finally:
+        db.close()
+
+# ── Alerts (needed by frontend Alerts tab) ─────────────────────────
+@app.get("/alerts")
+@limiter.limit("20/minute")
+def list_alerts(request: Request, limit: int = 25, offset: int = 0, risk_level: str = None, status: str = None, search: str = None):
+    db = SessionLocal()
+    try:
+        query = db.query(Alert)
+        if risk_level:
+            query = query.filter(Alert.risk_level == risk_level)
+        if status:
+            query = query.filter(Alert.status == status)
+        if search:
+            query = query.filter(Alert.process_name.ilike(f"%{search}%"))
+            
+        total = query.count()
+        rows = query.order_by(Alert.timestamp.desc()).offset(offset).limit(limit).all()
+        
+        items = [{
+            "id": a.id,
+            "process_id": a.process_id,
+            "process_name": a.process_name,
+            "risk_score": a.risk_score,
+            "risk_level": a.risk_level,
+            "is_ransomware": a.is_ransomware,
+            "timestamp": a.timestamp.isoformat() if a.timestamp else None,
+            "mitre_technique": a.mitre_technique,
+            "status": a.status,
+            "action": a.action,
+        } for a in rows]
+        return {"items": items, "total": total}
+    finally:
+        db.close()
+
+@app.get("/alerts/summary")
+@limiter.limit("20/minute")
+def alerts_summary(request: Request):
+    db = SessionLocal()
+    try:
+        total = db.query(Alert).count()
+        
+        # by risk
+        by_risk = {}
+        for r in ["Critical", "High", "Medium", "Low"]:
+            by_risk[r] = db.query(Alert).filter(Alert.risk_level == r).count()
+            
+        # by status
+        by_status = {}
+        for s in ["OPEN", "INVESTIGATING", "RESOLVED"]:
+            by_status[s] = db.query(Alert).filter(Alert.status == s).count()
+            
+        return {"total": total, "by_risk": by_risk, "by_status": by_status}
+    finally:
+        db.close()
+
+# ── Analytics Summary (needed by frontend Analytics tab) ─────────────
+@app.get("/analytics/summary")
+@limiter.limit("10/minute")
+def analytics_summary(request: Request):
+    db = SessionLocal()
+    try:
+        from sqlalchemy import func
+        # Alerts by severity
+        severity_counts = {}
+        for level in ["Critical", "High", "Medium", "Low"]:
+            count = db.query(Alert).filter(Alert.risk_level == level).count()
+            severity_counts[level] = count
+
+        # Alerts by day (last 30 days)
+        daily_rows = db.query(
+            func.date(Alert.timestamp).label("day"),
+            func.count(Alert.id).label("count")
+        ).group_by(func.date(Alert.timestamp)).order_by(func.date(Alert.timestamp).desc()).limit(30).all()
+        daily = [{"date": str(row.day), "count": row.count} for row in daily_rows]
+
+        # Top processes
+        top_procs = db.query(
+            Alert.process_name,
+            func.count(Alert.id).label("count"),
+            func.avg(Alert.risk_score).label("avg_risk")
+        ).group_by(Alert.process_name).order_by(func.count(Alert.id).desc()).limit(10).all()
+        processes = [{"name": p.process_name, "count": p.count, "avg_risk": round(float(p.avg_risk or 0), 2)} for p in top_procs]
+
+        # Total stats
+        total_alerts = db.query(Alert).count()
+        ransomware_count = db.query(Alert).filter(Alert.is_ransomware == True).count()
+
+        return {
+            "total_alerts": total_alerts,
+            "ransomware_detections": ransomware_count,
+            "severity": severity_counts,
+            "daily": daily,
+            "top_processes": processes,
+        }
+    finally:
+        db.close()
+
+# ── Datasets (needed by frontend Dataset tab) ───────────────────────
+@app.get("/datasets")
+@limiter.limit("10/minute")
+def list_datasets(request: Request):
+    upload_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "models", "uploads")
+    datasets = []
+    if os.path.isdir(upload_dir):
+        for f in os.listdir(upload_dir):
+            fpath = os.path.join(upload_dir, f)
+            if os.path.isfile(fpath):
+                stat = os.stat(fpath)
+                datasets.append({
+                    "name": f,
+                    "size_bytes": stat.st_size,
+                    "uploaded_at": datetime.fromtimestamp(stat.st_mtime).isoformat(),
+                })
+    return {"datasets": datasets, "upload_dir": upload_dir}
+
+# ── Ransomware IOC Indicators (production ransomware feature) ───────
+@app.get("/ransomware/indicators")
+@limiter.limit("10/minute")
+def ransomware_indicators(request: Request):
+    db = SessionLocal()
+    try:
+        recent = db.query(Alert).filter(Alert.is_ransomware == True).order_by(Alert.timestamp.desc()).limit(100).all()
+        entropy_values = [a.risk_score / 10.0 for a in recent if a.risk_score]
+        iocs = {
+            "total_ransomware_detections": len(recent),
+            "avg_risk_score": round(sum(a.risk_score for a in recent if a.risk_score) / max(len(recent), 1), 2),
+            "top_processes": list(set(a.process_name for a in recent[:20] if a.process_name)),
+            "mitre_techniques": list(set(t.strip() for a in recent[:20] if a.mitre_technique for t in a.mitre_technique.split(",") if t.strip())),
+            "avg_entropy": round(sum(entropy_values) / max(len(entropy_values), 1), 2) if entropy_values else 0,
+            "recent_alerts": [{
+                "id": a.id,
+                "process_name": a.process_name,
+                "risk_score": a.risk_score,
+                "timestamp": a.timestamp.isoformat() if a.timestamp else None,
+                "mitre": a.mitre_technique,
+            } for a in recent[:10]],
+        }
+        return iocs
+    finally:
+        db.close()
 
 @app.on_event("startup")
 def seed_admin():
@@ -224,16 +560,21 @@ def seed_admin():
 
 @app.on_event("startup")
 def ensure_schema():
-    try:
-        with engine.connect() as conn:
-            conn.execute(text("ALTER TABLE alerts ADD COLUMN action VARCHAR"))
-            conn.execute(text("ALTER TABLE alerts ADD COLUMN assigned_to VARCHAR"))
-            conn.execute(text("ALTER TABLE alerts ADD COLUMN notes TEXT"))
-            conn.execute(text("ALTER TABLE alerts ADD COLUMN device_hostname VARCHAR"))
-            conn.execute(text("ALTER TABLE alerts ADD COLUMN threat_reputation FLOAT"))
-            conn.execute(text("ALTER TABLE alerts ADD COLUMN threat_intel TEXT"))
-    except Exception:
-        pass
+    columns_to_add = [
+        "ALTER TABLE alerts ADD COLUMN action VARCHAR",
+        "ALTER TABLE alerts ADD COLUMN assigned_to VARCHAR",
+        "ALTER TABLE alerts ADD COLUMN notes TEXT",
+        "ALTER TABLE alerts ADD COLUMN device_hostname VARCHAR",
+        "ALTER TABLE alerts ADD COLUMN threat_reputation FLOAT",
+        "ALTER TABLE alerts ADD COLUMN threat_intel TEXT",
+    ]
+    for stmt in columns_to_add:
+        try:
+            with engine.connect() as conn:
+                conn.execute(text(stmt))
+                conn.commit()
+        except Exception:
+            pass  # Column likely already exists
     if REDIS_ENABLED:
         async def subscriber():
             try:
@@ -326,16 +667,22 @@ def list_devices(user=Depends(get_current_user)):
     db = SessionLocal()
     items = []
     for d in db.query(Device).all():
+        if d.last_seen:
+            elapsed = (datetime.utcnow() - d.last_seen).total_seconds()
+            if elapsed > 120 and d.status != "ISOLATED":
+                d.status = "OFFLINE"
+                db.add(d)
         items.append({
             "hostname": d.hostname,
             "ip_address": d.ip_address,
             "os_type": d.os_type,
-            "risk_score": d.risk_score,
             "status": d.status,
             "last_seen": d.last_seen.isoformat() if d.last_seen else None
         })
+    db.commit()
     db.close()
-    return {"items": items, "total": len(items)}
+    return items
+
 
 @app.get("/devices/summary")
 def devices_summary(user=Depends(get_current_user)):
@@ -361,17 +708,7 @@ def set_device_status(hostname: str, status: str, user=Depends(get_current_user)
     db.close()
     return {"hostname": hostname, "status": d.status}
 
-@app.get("/health")
-def health():
-    ml_loaded = detector.model is not None
-    db_ok = True
-    try:
-        db = SessionLocal()
-        db.execute(text("SELECT 1"))
-        db.close()
-    except Exception:
-        db_ok = False
-    return {"status": "healthy" if ml_loaded and db_ok else "degraded", "ml_loaded": ml_loaded, "database": "connected" if db_ok else "error"}
+# NOTE: /health is defined above at line ~288; removed duplicate here to avoid FastAPI warnings.
 
 @app.get("/metrics")
 def metrics():
@@ -386,7 +723,7 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 @app.post("/upload_dataset")
 async def upload_dataset(file: UploadFile = File(...), user=Depends(get_current_user)):
     logger.info(f"Uploading dataset: {file.filename}")
-    if not file.filename.lower().endswith(".csv"):
+    if not file.filename or not file.filename.lower().endswith(".csv"):
         logger.error("Upload failed: Only CSV supported")
         raise HTTPException(status_code=400, detail="Only CSV supported")
     try:
@@ -416,10 +753,11 @@ def load_local_dataset(data: dict, user=Depends(get_current_user)):
 
 @app.post("/train")
 def train(req: TrainRequest, user=Depends(require_role("ADMIN"))):
-    if not req.path or not os.path.exists(req.path):
+    path = req.path
+    if not path or not os.path.exists(path):
         raise HTTPException(status_code=400, detail="dataset path invalid")
     try:
-        df = pd.read_csv(req.path)
+        df = pd.read_csv(path)
     except Exception:
         raise HTTPException(status_code=400, detail="failed to read CSV")
     model_path, meta = train_from_dataframe(df, target_col=req.target)
@@ -494,8 +832,8 @@ def infer(payload: InferenceRequest, user=Depends(get_current_user)):
         # incident and response
         action_result = None
         if decision == "ransomware":
-            if payload.pid:
-                ok, msg = kill_process(int(payload.pid))
+            if payload.pid is not None:
+                ok, msg = kill_process(payload.pid)
                 action_result = {"kill": ok, "message": msg}
             db.add(Incident(
                 pid=payload.pid or 0,
@@ -506,8 +844,8 @@ def infer(payload: InferenceRequest, user=Depends(get_current_user)):
             ))
             db.commit()
         elif decision == "suspicious":
-            if payload.pid:
-                ok, msg = suspend_process(int(payload.pid))
+            if payload.pid is not None:
+                ok, msg = suspend_process(payload.pid)
                 action_result = {"suspend": ok, "message": msg}
         return {"behavioral_prob": float(prob), "static_score": float(static_score), "final_score": float(fused), "decision": decision, "action": action_result}
     finally:
@@ -617,7 +955,7 @@ def process_tree(incident_id: int, user=Depends(get_current_user)):
         # Try to find events for this PID to build a real tree
         events = db.query(Event).filter(Event.pid == root_pid).all()
         
-        nodes = [{"id": int(root_pid), "name": root_name, "risk": 0.8 if inc else 0.2, "cpu": round(random.random()*5,2), "writes": len(events), "entropy": round(random.random()*4+2,2)}]
+        nodes = [{"id": int(root_pid), "name": root_name, "risk": 0.8 if inc else 0.2, "cpu": float(f"{random.random()*5:.2f}"), "writes": len(events), "entropy": float(f"{random.random()*4+2:.2f}")}]
         links = []
         
         # Add some synthetic children if none found to keep the visualization interesting
@@ -660,13 +998,13 @@ def attack_replay(incident_id: int, points: int = 60, user=Depends(get_current_u
         if not inc:
             # Fallback to synthetic
             now = int(time.time())
-            return [{"timestamp": (now + i) * 1000, "risk": round(min(1.0, i/points), 3), "entropy": round(min(1.0, i/points),3), "mods": round(min(1.0, i/points),3)} for i in range(points)]
+            return [{"timestamp": (now + i) * 1000, "risk": float(f"{min(1.0, i/points):.3f}"), "entropy": float(f"{min(1.0, i/points):.3f}"), "mods": float(f"{min(1.0, i/points):.3f}")} for i in range(points)]
         
         # Try to find alerts for this PID to build a real replay
         alerts = db.query(Alert).filter(Alert.process_id == inc.pid).order_by(Alert.timestamp.asc()).all()
         if not alerts:
              now = int(time.time())
-             return [{"timestamp": (now + i) * 1000, "risk": round(min(1.0, i/points), 3), "entropy": round(min(1.0, i/points),3), "mods": round(min(1.0, i/points),3)} for i in range(points)]
+             return [{"timestamp": (now + i) * 1000, "risk": float(f"{min(1.0, i/points):.3f}"), "entropy": float(f"{min(1.0, i/points):.3f}"), "mods": float(f"{min(1.0, i/points):.3f}")} for i in range(points)]
         
         data = []
         for a in alerts:
@@ -682,14 +1020,28 @@ def attack_replay(incident_id: int, points: int = 60, user=Depends(get_current_u
 
 @app.get("/directory_activity")
 def directory_activity(user=Depends(get_current_user)):
-    # lightweight synthetic counts to drive UI
-    base = {
-        "C:/Users/Documents": random.randint(80, 180),
-        "C:/Users/Downloads": random.randint(20, 120),
-        "C:/Users/Pictures": random.randint(10, 60),
-        "C:/Users/Desktop": random.randint(5, 40),
-    }
-    return base
+    """Return real directory activity counts from the filesystem monitor's raw events."""
+    from app.models import RawEvent
+    from collections import Counter
+    db = SessionLocal()
+    try:
+        rows = db.query(RawEvent).order_by(RawEvent.timestamp.desc()).limit(500).all()
+        dir_counts: Counter = Counter()
+        for row in rows:
+            try:
+                payload = json.loads(row.payload) if isinstance(row.payload, str) else row.payload
+                src = payload.get("src") or ""
+                parent = os.path.dirname(src).replace("\\", "/")
+                if parent:
+                    dir_counts[parent] += 1
+            except Exception:
+                continue
+        if not dir_counts:
+            # No real events yet — return empty rather than fake data
+            return {}
+        return dict(dir_counts.most_common(20))
+    finally:
+        db.close()
 
 @app.get("/drift_status")
 def drift_status(user=Depends(get_current_user)):
@@ -795,8 +1147,49 @@ def monitor_stop(path: str, user=Depends(require_role("ADMIN"))):
     if not m:
         raise HTTPException(status_code=404, detail="not found")
     m.stop()
-    del MONITORS[path]
+    MONITORS.pop(path, None)
     return {"stopped": True, "path": path}
+
+# ── Simulation Lab Endpoints ──────────────────────────────────────
+
+class SimStartRequest(BaseModel):
+    scenario: str
+    intensity: str = "medium"
+
+@app.get("/simulation/scenarios")
+def sim_scenarios(user=Depends(get_current_user)):
+    return {"scenarios": sim_orchestrator.list_scenarios()}
+
+@app.post("/simulation/start")
+def sim_start(req: SimStartRequest, user=Depends(get_current_user)):
+    logger.info(f"Starting simulation: scenario={req.scenario}, intensity={req.intensity}, user={user.get('sub', 'unknown')}")
+    valid_scenarios = {s["id"] for s in sim_orchestrator.list_scenarios()}
+    if req.scenario not in valid_scenarios:
+        raise HTTPException(status_code=400, detail=f"Unknown scenario '{req.scenario}'. Valid: {', '.join(valid_scenarios)}")
+    try:
+        result = sim_orchestrator.start(req.scenario, req.intensity)
+        logger.info(f"Simulation start result: {result}")
+        if not result.get("ok"):
+            raise HTTPException(status_code=400, detail=result.get("error", "failed"))
+        return result
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error in sim_start: {str(e)}")
+        import traceback
+        logger.error(traceback.format_exc())
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/simulation/stop")
+def sim_stop(user=Depends(get_current_user)):
+    result = sim_orchestrator.stop()
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error", "failed"))
+    return result
+
+@app.get("/simulation/status")
+def sim_status(user=Depends(get_current_user)):
+    return sim_orchestrator.status()
 
 @app.post("/predict")
 def predict_risk(data: LogData, user=Depends(get_current_user)):

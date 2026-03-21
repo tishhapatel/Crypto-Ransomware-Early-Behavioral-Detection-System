@@ -11,3 +11,10 @@ dataset/*.csv
 dataset/*.zip
 dataset/*/*.csv
 .env.*
+
+models/*.pkl
+models/*.h5
+models/*.joblib
+backend/ransomware.db
+**/.DS_Store
+

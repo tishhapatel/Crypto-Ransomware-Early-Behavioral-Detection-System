@@ -1,0 +1,42 @@
+[
+    {
+        "Length":  143588352,
+        "FullName":  "C:\\Users\\SAHIL\\Downloads\\Ransomware_detection\\Ransomware_detection\\backend\\venv\\Lib\\site-packages\\xgboost\\lib\\xgboost.dll"
+    },
+    {
+        "Length":  89690388,
+        "FullName":  "C:\\Users\\SAHIL\\Downloads\\Ransomware_detection\\Ransomware_detection\\dataset\\fasttext-all-nofamily.csv"
+    },
+    {
+        "Length":  71427377,
+        "FullName":  "C:\\Users\\SAHIL\\Downloads\\Ransomware_detection\\Ransomware_detection\\dataset\\fasttext-testmodel.csv"
+    },
+    {
+        "Length":  44272023,
+        "FullName":  "C:\\Users\\SAHIL\\Downloads\\Ransomware_detection\\Ransomware_detection\\dataset\\mlran-main\\6_experiments\\3_Features_XAI.ipynb"
+    },
+    {
+        "Length":  43799147,
+        "FullName":  "C:\\Users\\SAHIL\\Downloads\\Ransomware_detection\\Ransomware_detection\\backend\\models\\lgbm_malware_model.pkl"
+    },
+    {
+        "Length":  43799147,
+        "FullName":  "C:\\Users\\SAHIL\\Downloads\\Ransomware_detection\\Ransomware_detection\\lgbm_malware_model.pkl"
+    },
+    {
+        "Length":  20404736,
+        "FullName":  "C:\\Users\\SAHIL\\Downloads\\Ransomware_detection\\Ransomware_detection\\backend\\venv\\Lib\\site-packages\\numpy.libs\\libscipy_openblas64_-74a408729250596b0973e69fdd954eea.dll"
+    },
+    {
+        "Length":  20260864,
+        "FullName":  "C:\\Users\\SAHIL\\Downloads\\Ransomware_detection\\Ransomware_detection\\backend\\venv\\Lib\\site-packages\\scipy.libs\\libscipy_openblas-64eda39e79589aedb16f58e5547eb599.dll"
+    },
+    {
+        "Length":  18263460,
+        "FullName":  "C:\\Users\\SAHIL\\Downloads\\Ransomware_detection\\Ransomware_detection\\dataset\\fasttext-trainmodel.csv"
+    },
+    {
+        "Length":  11375616,
+        "FullName":  "C:\\Users\\SAHIL\\Downloads\\Ransomware_detection\\Ransomware_detection\\frontend_app\\node_modules\\@esbuild\\win32-x64\\esbuild.exe"
+    }
+]

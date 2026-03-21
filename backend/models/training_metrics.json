@@ -1,0 +1,71 @@
+{
+  "behavioral": {
+    "name": "Behavioral Detection Model",
+    "dataset": "CIC-MalMem-2022 (Memory Analysis)",
+    "samples": 58596,
+    "features": 55,
+    "accuracy": 1.0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1_score": 1.0,
+    "roc_auc": 1.0,
+    "cv_accuracy_mean": 1.0,
+    "cv_accuracy_std": 0.0001,
+    "train_time_seconds": 2.4,
+    "top_features": {
+      "svcscan.process_services": 415.0,
+      "callbacks.ncallbacks": 340.0,
+      "handles.avg_handles_per_proc": 283.0,
+      "malfind.commitCharge": 206.0,
+      "svcscan.nservices": 205.0,
+      "handles.nevent": 186.0,
+      "handles.nthread": 160.0,
+      "pslist.avg_threads": 152.0,
+      "ldrmodules.not_in_load_avg": 104.0,
+      "handles.nmutant": 93.0
+    }
+  },
+  "bodmas": {
+    "name": "BODMAS PE Analysis Model",
+    "dataset": "BODMAS (Blue Hexagon)",
+    "samples": 134435,
+    "features": 2381,
+    "accuracy": 0.9976,
+    "precision": 0.9989,
+    "recall": 0.9954,
+    "f1_score": 0.9972,
+    "roc_auc": 0.9999,
+    "train_time_seconds": 223.6,
+    "categorizer_accuracy": 0.4537,
+    "categories": [
+      "backdoor",
+      "cryptominer",
+      "downloader",
+      "dropper",
+      "exploit",
+      "informationstealer",
+      "p2p-worm",
+      "pua",
+      "ransomware",
+      "rootkit",
+      "trojan",
+      "trojan-gamethief",
+      "virus",
+      "worm"
+    ]
+  },
+  "ember": {
+    "name": "EMBER 2024 LightGBM",
+    "dataset": "EMBER 2024",
+    "model_type": "LGBMClassifier",
+    "model_size_mb": 16.7,
+    "n_features": 2568,
+    "n_estimators": 1200,
+    "status": "pre-trained"
+  },
+  "pipeline": {
+    "total_time_seconds": 362.0,
+    "completed_at": "2026-03-19T23:10:12.517112",
+    "models_dir": "C:\\Users\\SAHIL\\Downloads\\Ransomware_detection\\ai-ransomware-platform\\backend\\models"
+  }
+}
