@@ -11,6 +11,7 @@ from process_monitor import get_process_behavior, detect_shadow_copy_deletion, d
 from network_monitor import network_activity_score, isolate_host
 from registry_monitor import detect_registry_persistence
 from telemetry_sender import send_telemetry
+from cost_controller import cost_controller
 
 MONITOR_PATH = os.getenv("MONITOR_PATH", r"C:\Users\Public" if os.name == "nt" else "/tmp")
 INTERVAL_SEC = int(os.getenv("INTERVAL_SEC", "5"))
@@ -88,6 +89,11 @@ def build_and_send_telemetry():
         "file_hash": first_hash
     }
     
+    cost_controller.update_risk_mode(float(anomaly_score))
+    
+    if not cost_controller.should_sample_event(data):
+        return # Skip sending this sampled/deduped benign event to save cost
+    
     resp_json = send_telemetry(data)
     
     if resp_json:
@@ -109,6 +115,10 @@ def start_agent(stop_event=None):
         while True:
             if stop_event and stop_event.is_set():
                 break
+            
+            # Phase 9 Performance: Throttle CPU if needed
+            cost_controller.enforce_cpu_limits()
+            
             time.sleep(INTERVAL_SEC)
             build_and_send_telemetry()
     except KeyboardInterrupt:

@@ -6,6 +6,10 @@ import { motion } from 'framer-motion';
 import { Shield, Activity, FileText, AlertTriangle, Lock, Unlock, Server, Terminal, Zap, Cpu, Network, Database, History, BarChart3, Settings, Upload, Crosshair } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area, BarChart, Bar, Cell, RadarChart, Radar, PolarGrid, PolarAngleAxis, PolarRadiusAxis } from 'recharts';
 import clsx from 'clsx';
+import AttackGraphExplorer from './components/AttackGraphExplorer';
+import DetectionExplainer from './components/DetectionExplainer';
+import IncidentTimeline from './components/IncidentTimeline';
+import TrustPanel from './components/TrustPanel';
 
 // Use the Vite proxy when running on any localhost origin
 const isDev = (typeof window !== 'undefined' && window.location && (
@@ -2881,7 +2885,7 @@ function App() {
           </div>
         </div>
         <div className="flex gap-1 flex-wrap items-center">
-          {['dashboard', 'alerts', 'incidents', 'model', 'dataset', 'drift', 'analytics', 'simulation', 'settings'].map(v => (
+          {['dashboard', 'alerts', 'incidents', 'graph', 'explainer', 'timeline', 'trust', 'model', 'dataset', 'drift', 'analytics', 'simulation', 'settings'].map(v => (
             <button key={v} onClick={() => setView(v)} className="px-3 py-1.5 text-sm font-medium transition-all duration-150 relative"
               style={{
                 color: view === v ? '#00e5ff' : '#94a3b8',
@@ -3000,6 +3004,14 @@ function App() {
         <AnalyticsPage />
       ) : view === 'simulation' ? (
         <SimulationLab />
+      ) : view === 'graph' ? (
+        <AttackGraphExplorer />
+      ) : view === 'explainer' ? (
+        <DetectionExplainer />
+      ) : view === 'timeline' ? (
+        <IncidentTimeline />
+      ) : view === 'trust' ? (
+        <TrustPanel />
       ) : view === 'settings' ? (
         <SettingsPage />
       ) : (

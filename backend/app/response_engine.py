@@ -1,8 +1,18 @@
 from typing import Tuple
 import psutil
+import logging
 from app.database import SessionLocal
 from app.models import ResponseAction
 from datetime import datetime
+
+logger = logging.getLogger(__name__)
+
+# Enterprise Hardening: Safe Response Framework
+CRITICAL_PROCESS_ALLOWLIST = {
+    "svchost.exe", "csrss.exe", "smss.exe", "wininit.exe", 
+    "lsass.exe", "services.exe", "explorer.exe", "system"
+}
+SAFE_MODE_ENABLED = True # If True, don't execute destructive responses, just log/alert
 
 def _log(pid: int | None, action: str, result: str, error: str | None = None):
     db = SessionLocal()
@@ -12,7 +22,27 @@ def _log(pid: int | None, action: str, result: str, error: str | None = None):
     finally:
         db.close()
 
+def _check_safety(pid: int) -> Tuple[bool, str]:
+    """Check if the process is safe to terminate/suspend."""
+    try:
+        p = psutil.Process(pid)
+        pname = p.name().lower()
+        if pname in CRITICAL_PROCESS_ALLOWLIST:
+            return False, f"Process {pname} is in critical allowlist"
+        if SAFE_MODE_ENABLED:
+            return False, "Safe Mode is enabled, action blocked"
+        return True, ""
+    except psutil.NoSuchProcess:
+        return False, "Process not found"
+    except Exception as e:
+        return False, f"Safety check error: {e}"
+
 def kill_process(pid: int) -> Tuple[bool, str]:
+    safe, msg = _check_safety(pid)
+    if not safe:
+        _log(pid, "kill_blocked", "blocked_by_safety_framework", msg)
+        return False, f"Action blocked by Safety Framework: {msg}"
+        
     try:
         p = psutil.Process(pid)
         p.terminate()
@@ -24,6 +54,11 @@ def kill_process(pid: int) -> Tuple[bool, str]:
         return False, str(e)
 
 def suspend_process(pid: int) -> Tuple[bool, str]:
+    safe, msg = _check_safety(pid)
+    if not safe:
+        _log(pid, "suspend_blocked", "blocked_by_safety_framework", msg)
+        return False, f"Action blocked by Safety Framework: {msg}"
+
     try:
         p = psutil.Process(pid)
         p.suspend()

@@ -18,9 +18,14 @@ except ImportError:
     pass  # python-dotenv not installed — rely on system env vars
 
 from app.ml_engine import RansomwareDetector, ProductionModelManager
-from app.detection_engine import hybrid_detection, escalation_policy, two_stage_decision
+from app.detection_engine import hybrid_detection, escalation_policy, two_stage_decision, LayeredDetectionEngine
 from app.static_analysis import analyze_file as static_analyze
 from app.fusion import fuse_scores
+from app.yara_scanner import YaraIOCScanner
+from app.statistical_detector import StatisticalDetector
+from app.temporal_detector import TemporalDetector
+from app.graph_engine import GraphCorrelationEngine
+from app.graph_api import router as graph_router, set_graph_engine
 from app.train import train_from_dataframe
 from app.drift import ks_drift_test, compute_feature_distributions, save_baseline
 from app.response_engine import kill_process, suspend_process, isolate_machine
@@ -40,10 +45,20 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 try:
-    from prometheus_client import Counter, generate_latest, CONTENT_TYPE_LATEST
+    from prometheus_client import Counter, Histogram, generate_latest, CONTENT_TYPE_LATEST
     predictions_total = Counter("predictions_total", "Total predictions")
+    request_latency = Histogram("http_request_duration_seconds", "HTTP request latency in seconds", ["method", "endpoint"])
+    request_count = Counter("http_requests_total", "Total HTTP requests", ["method", "endpoint", "status"])
 except Exception:
     predictions_total = None
+    request_latency = None
+    request_count = None
+
+# OpenTelemetry / Jaeger Setup (Stubs for SRE Distributed Tracing)
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+trace.set_tracer_provider(TracerProvider())
+tracer = trace.get_tracer(__name__)
 REDIS_ENABLED = os.getenv("REDIS_ENABLED", "false").lower() in {"1", "true", "yes"}
 if REDIS_ENABLED:
     try:
@@ -64,8 +79,11 @@ except Exception:
     pass
 from typing import Optional, List
 
-app = FastAPI(title="Ransomware Detection System API")
+app = FastAPI(title="RansomwareGuard AI — EDR Platform")
 logger.add("app.log", rotation="10 MB")
+
+# Register the Graph API router
+app.include_router(graph_router, prefix="/api")
 
 # CORS
 app.add_middleware(
@@ -79,9 +97,30 @@ app.add_middleware(
 from fastapi import Request
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
-    logger.info(f"Incoming request: {request.method} {request.url}")
-    response = await call_next(request)
-    logger.info(f"Response status: {response.status_code}")
+    start_time = time.time()
+    
+    with tracer.start_as_current_span(f"{request.method} {request.url.path}") as span:
+        span.set_attribute("http.method", request.method)
+        span.set_attribute("http.url", str(request.url))
+        
+        logger.info(f"Incoming request: {request.method} {request.url}")
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+        except Exception as e:
+            status_code = 500
+            span.record_exception(e)
+            raise e
+        finally:
+            latency = time.time() - start_time
+            if request_latency:
+                request_latency.labels(method=request.method, endpoint=request.url.path).observe(latency)
+            if request_count:
+                request_count.labels(method=request.method, endpoint=request.url.path, status=status_code).inc()
+                
+            logger.info(f"Response status: {status_code} | Latency: {latency:.4f}s")
+            span.set_attribute("http.status_code", status_code)
+            
     return response
 
 # Rate Limiting
@@ -94,6 +133,36 @@ detector = RansomwareDetector()
 prod_manager = ProductionModelManager()
 MONITORS: dict[str, BehaviorMonitor] = {}
 FUSION_WEIGHTS = {"ensemble": 0.6, "static": 0.25, "anomaly": 0.15}
+
+# ── Phase 1: Initialize 5-Layer Detection Engine + Graph ──
+yara_scanner = YaraIOCScanner()
+statistical_detector = StatisticalDetector(baseline_window=500)
+temporal_detector = TemporalDetector()
+graph_engine = GraphCorrelationEngine(max_nodes=10000, max_age_seconds=86400)
+
+def _ml_predict_wrapper(telemetry):
+    """Adapter: extract ML probability from the existing detector."""
+    try:
+        features = {
+            'file_entropy': float(telemetry.get('file_entropy', 0)),
+            'file_mod_rate': float(telemetry.get('file_mod_rate', 0)),
+            'crypto_api_usage': int(telemetry.get('crypto_api_usage', 0)),
+            'shadow_copy_del': int(telemetry.get('shadow_copy_del', 0)),
+            'registry_persistence': int(telemetry.get('registry_persistence', 0)),
+            'process_anomaly_score': float(telemetry.get('process_anomaly_score', 0)),
+        }
+        _, prob, _ = detector.predict(features)
+        return prob
+    except Exception:
+        return 0.0
+
+layered_engine = LayeredDetectionEngine(
+    yara_scanner=yara_scanner,
+    statistical_detector=statistical_detector,
+    temporal_detector=temporal_detector,
+    ml_predict_fn=_ml_predict_wrapper,
+)
+set_graph_engine(graph_engine)
 
 MAIN_LOOP = None
 BROADCAST_QUEUE = asyncio.Queue()
@@ -127,6 +196,8 @@ def _sim_telemetry_handler(payload: dict):
        Feeds it through the real detection pipeline."""
     logger.info(f"Sim telemetry received: {payload.get('process_name')} - {payload.get('process_anomaly_score')}")
     try:
+        # Feed into the activity graph for attack chain correlation
+        graph_engine.ingest_telemetry(payload)
         features = {
             'file_entropy': float(payload.get('file_entropy', 0)),
             'file_mod_rate': float(payload.get('file_mod_rate', 0)),
@@ -189,6 +260,27 @@ def _sim_telemetry_handler(payload: dict):
         logger.error(traceback.format_exc())
 
 sim_orchestrator = SimulationOrchestrator(telemetry_callback=_sim_telemetry_handler)
+
+# ── 5-Layer Detection Endpoint ──
+@app.post("/api/layered-detect")
+async def layered_detect(request: Request):
+    """Run all 5 detection layers against the provided telemetry and return full breakdown."""
+    body = await request.json()
+    result = layered_engine.scan(body)
+    # Also feed into graph
+    graph_engine.ingest_telemetry(body)
+    return result
+
+@app.get("/api/detection/stats")
+async def detection_stats():
+    """Return statistics from all detection layers and the graph engine."""
+    return {
+        "layered_engine": layered_engine.get_stats(),
+        "yara_scanner": yara_scanner.get_stats(),
+        "statistical_detector": statistical_detector.get_stats(),
+        "temporal_detector": temporal_detector.get_stats(),
+        "graph_engine": graph_engine.get_stats(),
+    }
 
 class LogData(BaseModel):
     timestamp: str
@@ -787,6 +879,16 @@ def model_info(user=Depends(get_current_user)):
 def retrain(req: TrainRequest, user=Depends(require_role("ADMIN"))):
     return train(req, user)
 
+@app.post("/layered-detect")
+def layered_detect(payload: dict, user=Depends(get_current_user)):
+    # Re-use the existing layered_engine initialized at the top of main.py
+    try:
+        res = layered_engine.scan(payload)
+        return res
+    except Exception as e:
+        logger.error(f"Layered detect failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 @app.post("/infer")
 def infer(payload: InferenceRequest, user=Depends(get_current_user)):
     beh = payload.features or {}
@@ -811,7 +913,17 @@ def infer(payload: InferenceRequest, user=Depends(get_current_user)):
         except Exception:
             static_score = 0.0
             static_details = {"error": "static_analysis_failed"}
-    fused, decision = fuse_scores(prob, static_score, float(beh.get("anomaly_score", 0.0)), weights=FUSION_WEIGHTS)
+    fused, decision, safety_meta = fuse_scores(prob, static_score, float(beh.get("anomaly_score", 0.0)), weights=FUSION_WEIGHTS)
+    
+    db = SessionLocal()
+    try:
+        previous_count = db.query(Alert).filter(Alert.device_hostname == data.get("hostname")).count()
+    finally:
+        db.close()
+        
+    action = escalation_policy(decision, previous_count)
+    if safety_meta.get("requires_hitl") and decision in ["suspicious", "suspicious_hitl_required", "ransomware"]:
+        action = "REQUIRE_ANALYST_REVIEW"
     decision = two_stage_decision(decision, fused, beh)
     db = SessionLocal()
     try:
@@ -1105,7 +1217,7 @@ def monitor_start(path: str, user=Depends(require_role("ADMIN"))):
                 "rapid_extension_switch_flag": bool(details.get("rapid_extension_switch_flag", False)),
             }
             _, prob, _ = detector.predict(feats)
-            fused, decision = fuse_scores(prob, 0.0, anomaly_score, weights=FUSION_WEIGHTS)
+            fused, decision, safety_meta = fuse_scores(prob, 0.0, anomaly_score, weights=FUSION_WEIGHTS)
             decision = two_stage_decision(decision, fused, feats)
             _, severity, mitre = hybrid_detection(prob, feats)
             db = SessionLocal()
