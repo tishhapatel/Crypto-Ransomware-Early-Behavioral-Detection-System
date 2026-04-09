@@ -10,7 +10,7 @@ import subprocess, sys, os, secrets
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 BACKEND = os.path.join(ROOT, "backend")
-FRONTEND = os.path.join(ROOT, "frontend_app")
+FRONTEND = os.path.join(ROOT, "dashboard")
 
 def run(cmd, cwd=None):
     print(f"\n>>> {cmd}")

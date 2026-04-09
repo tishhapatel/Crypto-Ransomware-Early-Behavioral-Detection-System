@@ -1,4 +1,4 @@
-﻿node_modules/
+node_modules/
 __pycache__/
 *.pyc
 .env
@@ -17,4 +17,8 @@ models/*.h5
 models/*.joblib
 backend/ransomware.db
 **/.DS_Store
-
+venv2/
+venv3/
+backend/venv2/
+backend/venv3/
+*.log

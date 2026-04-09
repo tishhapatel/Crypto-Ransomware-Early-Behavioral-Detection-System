@@ -55,10 +55,16 @@ except Exception:
     request_count = None
 
 # OpenTelemetry / Jaeger Setup (Stubs for SRE Distributed Tracing)
-from opentelemetry import trace
-from opentelemetry.sdk.trace import TracerProvider
-trace.set_tracer_provider(TracerProvider())
-tracer = trace.get_tracer(__name__)
+class DummySpan:
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+    def set_attribute(self, *args): pass
+    def record_exception(self, *args): pass
+
+class DummyTracer:
+    def start_as_current_span(self, *args): return DummySpan()
+
+tracer = DummyTracer()
 REDIS_ENABLED = os.getenv("REDIS_ENABLED", "false").lower() in {"1", "true", "yes"}
 if REDIS_ENABLED:
     try:
