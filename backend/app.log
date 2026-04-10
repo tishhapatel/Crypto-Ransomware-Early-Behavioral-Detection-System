@@ -9262,3 +9262,27 @@
 2026-04-09 11:39:51.061 | INFO     | app.main:log_requests:127 - Response status: 200 | Latency: 0.0514s
 2026-04-09 11:39:51.068 | INFO     | app.main:log_requests:127 - Response status: 200 | Latency: 0.0500s
 2026-04-09 11:39:51.076 | INFO     | app.main:log_requests:127 - Response status: 200 | Latency: 0.0596s
+2026-04-09 13:59:19.880 | INFO     | app.main:log_requests:112 - Incoming request: GET http://127.0.0.1:8000/feature-importance
+2026-04-09 13:59:19.881 | INFO     | app.main:log_requests:112 - Incoming request: GET http://127.0.0.1:8000/devices/summary
+2026-04-09 13:59:19.890 | INFO     | app.main:log_requests:127 - Response status: 500 | Latency: 0.0101s
+2026-04-09 13:59:19.891 | INFO     | app.main:log_requests:112 - Incoming request: GET http://127.0.0.1:8000/health
+2026-04-09 13:59:19.897 | INFO     | app.main:log_requests:112 - Incoming request: GET http://127.0.0.1:8000/model_info
+2026-04-09 13:59:19.898 | INFO     | app.main:log_requests:112 - Incoming request: GET http://127.0.0.1:8000/incidents?status=OPEN
+2026-04-09 13:59:19.898 | INFO     | app.main:log_requests:127 - Response status: 500 | Latency: 0.0167s
+2026-04-09 13:59:19.908 | INFO     | app.main:log_requests:112 - Incoming request: GET http://127.0.0.1:8000/drift_status
+2026-04-09 13:59:19.913 | INFO     | app.main:log_requests:112 - Incoming request: GET http://127.0.0.1:8000/feature-importance
+2026-04-09 13:59:19.914 | INFO     | app.main:log_requests:127 - Response status: 500 | Latency: 0.0159s
+2026-04-09 13:59:19.919 | INFO     | app.main:log_requests:127 - Response status: 200 | Latency: 0.0281s
+2026-04-09 13:59:19.931 | INFO     | app.main:log_requests:127 - Response status: 200 | Latency: 0.0344s
+2026-04-09 13:59:19.939 | INFO     | app.main:log_requests:112 - Incoming request: GET http://127.0.0.1:8000/devices/summary
+2026-04-09 13:59:19.944 | INFO     | app.main:log_requests:127 - Response status: 500 | Latency: 0.0307s
+2026-04-09 13:59:19.953 | INFO     | app.main:log_requests:112 - Incoming request: GET http://127.0.0.1:8000/health
+2026-04-09 13:59:19.953 | INFO     | app.main:log_requests:112 - Incoming request: GET http://127.0.0.1:8000/incidents?status=OPEN
+2026-04-09 13:59:19.956 | INFO     | app.main:log_requests:127 - Response status: 500 | Latency: 0.0165s
+2026-04-09 13:59:19.956 | INFO     | app.main:log_requests:112 - Incoming request: GET http://127.0.0.1:8000/model_info
+2026-04-09 13:59:19.957 | INFO     | app.main:log_requests:127 - Response status: 200 | Latency: 0.0484s
+2026-04-09 13:59:19.964 | INFO     | app.main:log_requests:127 - Response status: 200 | Latency: 0.0109s
+2026-04-09 13:59:19.971 | INFO     | app.main:log_requests:127 - Response status: 500 | Latency: 0.0180s
+2026-04-09 13:59:19.976 | INFO     | app.main:log_requests:127 - Response status: 200 | Latency: 0.0204s
+2026-04-09 13:59:19.978 | INFO     | app.main:log_requests:112 - Incoming request: GET http://127.0.0.1:8000/drift_status
+2026-04-09 13:59:19.992 | INFO     | app.main:log_requests:127 - Response status: 200 | Latency: 0.0137s
